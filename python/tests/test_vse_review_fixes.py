@@ -382,7 +382,7 @@ class TestVseReviewFixes(unittest.TestCase):
                 "action": "subtitle",
                 "scene_name": self.scene_name,
                 "items": [
-                    {"text": "원본", "name": "Sub", "channel": 6, "timeline_start": 1, "duration_frames": 8, "font": "malgun"}
+                    {"text": "원본", "name": "Sub", "channel": 6, "timeline_start": 1, "duration_frames": 8, "font": "default"}
                 ],
             }
         )
@@ -392,7 +392,7 @@ class TestVseReviewFixes(unittest.TestCase):
                 "action": "subtitle",
                 "scene_name": self.scene_name,
                 "items": [
-                    {"text": "변경", "name": "Sub", "channel": 6, "timeline_start": 13, "duration_frames": 4, "font": "malgun"}
+                    {"text": "변경", "name": "Sub", "channel": 6, "timeline_start": 13, "duration_frames": 4, "font": "default"}
                 ],
             }
         )["items"][0]
@@ -408,7 +408,7 @@ class TestVseReviewFixes(unittest.TestCase):
                     "action": "subtitle",
                     "scene_name": self.scene_name,
                     "items": [
-                        {"text": "겹침", "name": "Sub", "channel": 6, "timeline_start": 11, "duration_frames": 4, "font": "malgun"}
+                        {"text": "겹침", "name": "Sub", "channel": 6, "timeline_start": 11, "duration_frames": 4, "font": "default"}
                     ],
                 }
             )

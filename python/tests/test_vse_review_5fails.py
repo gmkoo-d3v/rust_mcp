@@ -178,7 +178,7 @@ class TestVseReview5Fails(unittest.TestCase):
     def add_subtitle(self, scene, text, start, duration, name="Sub"):
         return self.call({"action": "subtitle", "scene_name": scene, "items": [
             {"text": text, "name": name, "channel": 6, "timeline_start": start,
-             "duration_frames": duration, "font": "malgun"}
+             "duration_frames": duration, "font": "default"}
         ]})
 
     # ------------------------------------------------------------------ X1
@@ -189,7 +189,7 @@ class TestVseReview5Fails(unittest.TestCase):
         self.add_seq(name="D", channel=6, start=10, count=2, scene="X1S")
         success = self.call({"action": "subtitle", "scene_name": "X1S", "items": [
             {"text": "변경", "name": "Sub", "channel": 6, "timeline_start": 13,
-             "duration_frames": 4, "font": "malgun"}
+             "duration_frames": 4, "font": "default"}
         ]})["items"][0]
         self.assertEqual(success["channel"], 6)
         self.assertEqual(success["frame_start"], 13)
@@ -210,7 +210,7 @@ class TestVseReview5Fails(unittest.TestCase):
         with self.assertRaises(bmb.BridgeError) as ctx:
             self.call({"action": "subtitle", "scene_name": "X1R", "items": [
                 {"text": "겹침", "name": "Sub", "channel": 6, "timeline_start": 11,
-                 "duration_frames": 4, "font": "malgun"}
+                 "duration_frames": 4, "font": "default"}
             ]})
         self.assertEqual(ctx.exception.code, "CONFLICT")
         strip = self.strips("X1R")["Sub"]

@@ -408,7 +408,7 @@ class TestComplexSemanticScenarios(SemanticScenarioBase):
                         "channel": 6,
                         "timeline_start": 2,
                         "duration_frames": 12,
-                        "font": "malgun",
+                        "font": "default",
                         "font_size": 18,
                         "location_x": 0.5,
                         "location_y": 0.12,

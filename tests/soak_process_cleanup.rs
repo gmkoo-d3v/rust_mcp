@@ -22,6 +22,7 @@ fn parse_tool_json(resp: &Value) -> Value {
         .unwrap_or_else(|e| panic!("tool text is not JSON ({}): {}", e, tool_text(resp)))
 }
 
+#[cfg(windows)]
 fn pid_alive(pid: u32) -> bool {
     let output = Command::new("tasklist")
         .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
@@ -29,6 +30,34 @@ fn pid_alive(pid: u32) -> bool {
         .expect("run tasklist");
     let text = String::from_utf8_lossy(&output.stdout);
     text.contains(&format!("\"{}\"", pid))
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    let output = Command::new("ps")
+        .args(["-eo", "pid=,comm="])
+        .output()
+        .expect("run ps");
+    String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+        line.split_whitespace()
+            .next()
+            .and_then(|value| value.parse::<u32>().ok())
+            == Some(pid)
+    })
+}
+
+#[cfg(windows)]
+fn force_kill_pid(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .output();
+}
+
+#[cfg(unix)]
+fn force_kill_pid(pid: u32) {
+    let _ = Command::new("kill")
+        .args(["-9", &pid.to_string()])
+        .output();
 }
 
 #[test]
@@ -82,9 +111,7 @@ fn test_headless_blender_child_is_cleaned_up_on_mcp_stdin_eof() {
         }
         std::thread::sleep(Duration::from_millis(150));
     }
-    let _ = Command::new("taskkill")
-        .args(["/PID", &blender_pid.to_string(), "/F"])
-        .output();
+    force_kill_pid(blender_pid);
     panic!(
         "orphaned headless Blender pid {} still alive after blender-mcp exited",
         blender_pid

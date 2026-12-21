@@ -234,7 +234,9 @@ impl McpChild {
         // the default render dir, inside the guarded test directory.
         let child_tmp = root.join("tmp");
         std::fs::create_dir_all(&child_tmp).unwrap();
-        cmd.env("TEMP", &child_tmp).env("TMP", &child_tmp);
+        cmd.env("TEMP", &child_tmp)
+            .env("TMP", &child_tmp)
+            .env("TMPDIR", &child_tmp);
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

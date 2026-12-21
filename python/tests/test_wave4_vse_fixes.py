@@ -31,6 +31,7 @@ if PYTHON_DIR not in sys.path:
     sys.path.insert(0, PYTHON_DIR)
 
 import blender_mcp_bridge as bmb  # noqa: E402
+from bridge import platform_compat  # noqa: E402
 
 MAX_FRAME = 1_048_574
 
@@ -220,6 +221,15 @@ class Wave4VseFixes(unittest.TestCase):
 
     def test_40_rollback_restores_rna_array_vector_and_font_properties(self):
         self.setup_scene(frame_end=64)
+        if sys.platform == "win32":
+            old_font_token, new_font_token = "malgun", "malgunbd"
+        else:
+            old_font_token, new_font_token = "sans", "serif"
+        old_font_path = platform_compat.resolve_vse_font_path(old_font_token)
+        new_font_path = platform_compat.resolve_vse_font_path(new_font_token)
+        self.assertIsNotNone(old_font_path, old_font_token)
+        self.assertIsNotNone(new_font_path, new_font_token)
+        self.assertNotEqual(old_font_path, new_font_path)
         self.call(
             {
                 "action": "subtitle",
@@ -231,7 +241,7 @@ class Wave4VseFixes(unittest.TestCase):
                         "channel": 6,
                         "timeline_start": 5,
                         "duration_frames": 13,
-                        "font": "malgun",
+                        "font": old_font_token,
                         "font_size": 48,
                         "color": [1.0, 0.0, 0.0],
                         "box_color": [0.2, 0.0, 0.2, 1.0],
@@ -257,7 +267,7 @@ class Wave4VseFixes(unittest.TestCase):
                             "channel": 6,
                             "timeline_start": 7,
                             "duration_frames": 20,
-                            "font": "malgunbd",
+                            "font": new_font_token,
                             "font_size": 72,
                             "color": [0.0, 1.0, 0.0],
                             "box_color": [0.9, 0.9, 0.9, 0.9],
@@ -283,8 +293,12 @@ class Wave4VseFixes(unittest.TestCase):
         self.assertEqual(int(strip.frame_final_start), 5)
         self.assertEqual(int(strip.frame_final_duration), 13)
         self.assertAlmostEqual(float(strip.font_size), 48.0, places=4)
-        self.assertIn("malgun.ttf", strip.font.filepath)
-        self.assertNotIn("malgunbd", strip.font.filepath)
+        if sys.platform == "win32":
+            self.assertIn("malgun.ttf", strip.font.filepath)
+            self.assertNotIn("malgunbd", strip.font.filepath)
+        else:
+            self.assertEqual(Path(strip.font.filepath).name, old_font_path.name)
+            self.assertNotEqual(Path(strip.font.filepath).name, new_font_path.name)
         self.assertEqual(tuple(round(float(v), 4) for v in strip.color), (1.0, 0.0, 0.0, 1.0))
         self.assertEqual(
             tuple(round(float(v), 4) for v in strip.box_color), (0.2, 0.0, 0.2, 1.0)
@@ -310,7 +324,7 @@ class Wave4VseFixes(unittest.TestCase):
                         "channel": 6,
                         "timeline_start": 10,
                         "duration_frames": 40,
-                        "font": "malgun",
+                        "font": "default",
                         "font_size": 80,
                         "color": [1.0, 0.0, 0.0],
                         "box_color": [0.1, 0.2, 0.3, 0.5],
@@ -345,7 +359,12 @@ class Wave4VseFixes(unittest.TestCase):
         self.assertAlmostEqual(updated["location"][1], 0.25, places=3)
         self.assertEqual(updated["anchor"], ["LEFT", "TOP"])
         strip = self.strips()["Sub"]
-        self.assertIn("malgun.ttf", strip.font.filepath)
+        expected_font = platform_compat.resolve_vse_font_path("default")
+        self.assertIsNotNone(expected_font)
+        if sys.platform == "win32":
+            self.assertIn("malgun.ttf", strip.font.filepath)
+        else:
+            self.assertEqual(Path(strip.font.filepath).name, expected_font.name)
         self.assertEqual(tuple(round(float(v), 4) for v in strip.color), (1.0, 0.0, 0.0, 1.0))
         self.assertEqual(
             tuple(round(float(v), 4) for v in strip.box_color), (0.1, 0.2, 0.3, 0.5)

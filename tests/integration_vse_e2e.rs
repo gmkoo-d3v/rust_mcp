@@ -186,7 +186,7 @@ fn test_vse_edit_public_mcp_e2e() {
         json!({
             "action": "subtitle", "scene_name": "VSE_Edit",
             "items": [{"text": "카메라 전환 시연", "name": "Sub_01", "channel": 6,
-                       "timeline_start": 1, "duration_frames": 8, "font": "malgun",
+                       "timeline_start": 1, "duration_frames": 8, "font": "default",
                        "font_size": 34, "location_x": 0.5, "location_y": 0.12,
                        "anchor_x": "CENTER", "anchor_y": "BOTTOM", "box": true}]
         }),

@@ -195,7 +195,7 @@ class TestVseEdit(unittest.TestCase):
                         "channel": 6,
                         "timeline_start": 2,
                         "duration_frames": 8,
-                        "font": "malgun",
+                        "font": "default",
                         "font_size": 34,
                         "location_x": 0.5,
                         "location_y": 0.12,
@@ -331,7 +331,7 @@ class TestVseEdit(unittest.TestCase):
             {
                 "action": "subtitle",
                 "scene_name": self.scene_name,
-                "items": [{"text": "렌더 테스트", "name": "Sub_01", "channel": 6, "timeline_start": 1, "duration_frames": 6, "font": "malgun", "font_size": 30}],
+                "items": [{"text": "렌더 테스트", "name": "Sub_01", "channel": 6, "timeline_start": 1, "duration_frames": 6, "font": "default", "font_size": 30}],
             }
         )
         color = self.call(

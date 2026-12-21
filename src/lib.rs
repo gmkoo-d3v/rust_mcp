@@ -4,6 +4,7 @@ pub mod bridge;
 pub mod config;
 pub mod dispatch;
 pub mod mcp;
+pub mod platform;
 pub mod png_ops;
 pub mod postprocess;
 pub mod schemas;

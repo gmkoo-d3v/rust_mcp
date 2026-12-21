@@ -378,7 +378,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         flat_tool(
             "vse_edit",
-            "Edit a dedicated Blender Video Sequencer timeline: inspect strips, create/reset a protected edit scene, import movies or image sequences with source trims, concatenate/reorder/trim clips, add Korean text subtitles (Malgun Gothic default), add BGM/SFX with volume and fades, cross-dissolve or fade, apply basic colour correction, render the sequencer to PNG frames plus a mixed WAV, encode with NVIDIA h264_nvenc only, and save a relative-path .blend. Every mutating action refuses scenes that setup did not mark as a VSE edit scene unless allow_foreign_scene is true, and rolls back created/modified strips and keyframes on error. add_media/timeline_start append after the current timeline end when omitted; overlap_frames moves a clip earlier for a dissolve. Trim ranges are source frames; invalid ranges, same-channel overlaps, duplicate names and fades longer than the strip are CONFLICT/INVALID_PARAMS. render never falls back to a CPU/Intel encoder: encoder must be h264_nvenc.",
+            "Edit a dedicated Blender Video Sequencer timeline: inspect strips, create/reset a protected edit scene, import movies or image sequences with source trims, concatenate/reorder/trim clips, add text subtitles with platform system font tokens (default resolves to a system CJK or sans font, then Blender's built-in font), add BGM/SFX with volume and fades, cross-dissolve or fade, apply basic colour correction, render the sequencer to PNG frames plus a mixed WAV, encode MP4 with auto platform hardware probing (h264_nvenc, h264_videotoolbox, h264_vaapi, h264_amf, h264_qsv, then libx264) or an explicit encoder, and save a relative-path .blend. Every mutating action refuses scenes that setup did not mark as a VSE edit scene unless allow_foreign_scene is true, and rolls back created/modified strips and keyframes on error. add_media/timeline_start append after the current timeline end when omitted; overlap_frames moves a clip earlier for a dissolve. Trim ranges are source frames; invalid ranges, same-channel overlaps, duplicate names and fades longer than the strip are CONFLICT/INVALID_PARAMS. An explicit encoder never falls back to another encoder: an unavailable encoder or a failed preflight returns UNSUPPORTED.",
             json!({
                 "action": { "type": "string", "enum": ["timeline", "setup", "add_media", "trim", "arrange", "subtitle", "audio", "transition", "color", "render", "save"] },
                 "scene_name": { "type": "string" },
@@ -447,7 +447,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "output_dir": { "type": "string" },
                 "filepath": { "type": "string" },
                 "encode": { "type": "boolean" },
-                "encoder": { "type": "string", "enum": ["h264_nvenc"] },
+                "encoder": { "type": "string", "enum": ["auto", "h264_nvenc", "h264_videotoolbox", "h264_vaapi", "h264_amf", "h264_qsv", "libx264"] },
                 "cq": { "type": "integer" },
                 "preset": { "type": "string", "enum": ["p1", "p2", "p3", "p4", "p5", "p6", "p7"] },
                 "make_relative": { "type": "boolean" },
@@ -1351,9 +1351,21 @@ const VSE_MOVIE_EXTS: &[&str] = &["mp4", "mov", "mkv", "avi", "webm", "m4v"];
 const VSE_IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "exr", "tif", "tiff", "bmp", "webp"];
 const VSE_SOUND_EXTS: &[&str] = &["wav", "mp3", "flac", "ogg", "m4a", "aac", "aif", "aiff"];
 const VSE_FONT_EXTS: &[&str] = &["ttf", "ttc", "otf"];
-/// System Korean font tokens resolved by the Python bridge. A token never reaches the filesystem
-/// through a user-supplied path, so it stays inside the hard-coded Windows font directory.
-const VSE_FONT_TOKENS: &[&str] = &["malgun", "malgunbd", "gulim", "batang", "dotum"];
+/// Universal system font tokens resolved by the Python bridge through platform_compat tables.
+/// A token never reaches the filesystem as a user-supplied path.
+const VSE_FONT_TOKENS: &[&str] = &[
+    "default",
+    "sans",
+    "serif",
+    "mono",
+    "noto",
+    "apple_gothic",
+    "malgun",
+    "malgunbd",
+    "gulim",
+    "batang",
+    "dotum",
+];
 const VSE_ACTIONS: &[&str] = &[
     "timeline",
     "setup",
@@ -2026,7 +2038,24 @@ fn validate_vse_edit(args: &Value, params: &mut Value, cfg: &Config) -> Result<(
                 }
                 vse_require_ext(&mp4_path, &["mp4"], "vse_edit.filepath")?;
             }
-            opt_enum(args, "encoder", &["h264_nvenc"])?;
+            let encoder_ok = opt_enum(
+                args,
+                "encoder",
+                &[
+                    "auto",
+                    "h264_nvenc",
+                    "h264_videotoolbox",
+                    "h264_vaapi",
+                    "h264_amf",
+                    "h264_qsv",
+                    "libx264",
+                ],
+            )?;
+            if encoder_ok.is_none() {
+                if let Some(obj) = params.as_object_mut() {
+                    obj.insert("encoder".to_string(), Value::String("auto".to_string()));
+                }
+            }
             opt_i64_range(args, "cq", 0, 51, "vse_edit")?;
             opt_enum(args, "preset", &["p1", "p2", "p3", "p4", "p5", "p6", "p7"])?;
             opt_bool(args, "audio")?;
@@ -4317,6 +4346,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ok.params["items"][0]["font"], "malgun");
+        for token in [
+            "default",
+            "sans",
+            "serif",
+            "mono",
+            "noto",
+            "apple_gothic",
+            "malgun",
+            "malgunbd",
+            "gulim",
+            "batang",
+            "dotum",
+        ] {
+            let accepted = vse_call(
+                json!({"action": "subtitle", "items": [{"text": "x", "font": token}]}),
+                &cfg,
+            )
+            .unwrap();
+            assert_eq!(accepted.params["items"][0]["font"], token);
+        }
         let font_path = vse_call(
             json!({"action": "subtitle", "items": [{"text": "x", "font": rs(&root.join("font.ttf"))}]}),
             &cfg,
@@ -4440,10 +4489,32 @@ mod tests {
         .unwrap();
         assert_eq!(ok.params["encoder"], "h264_nvenc");
         assert!(Path::new(ok.params["output_dir"].as_str().unwrap()).is_absolute());
+        let defaulted = vse_call(
+            json!({"action": "render", "output_dir": rs(&root.join("out"))}),
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(defaulted.params["encoder"], "auto");
+        for codec in [
+            "auto",
+            "h264_nvenc",
+            "h264_videotoolbox",
+            "h264_vaapi",
+            "h264_amf",
+            "h264_qsv",
+            "libx264",
+        ] {
+            let accepted = vse_call(
+                json!({"action": "render", "output_dir": rs(&root.join("out")), "encoder": codec}),
+                &cfg,
+            )
+            .unwrap();
+            assert_eq!(accepted.params["encoder"], codec);
+        }
         for bad in [
             json!({"action": "render"}),
-            json!({"action": "render", "output_dir": rs(&root.join("out")), "encoder": "libx264"}),
-            json!({"action": "render", "output_dir": rs(&root.join("out")), "encoder": "h264_qsv"}),
+            json!({"action": "render", "output_dir": rs(&root.join("out")), "encoder": "bogus_codec"}),
+            json!({"action": "render", "output_dir": rs(&root.join("out")), "encoder": "h264_bogus"}),
             json!({"action": "render", "output_dir": rs(&root.join("out")), "cq": 52}),
             json!({"action": "render", "output_dir": rs(&root.join("out")), "preset": "p8"}),
             json!({"action": "render", "output_dir": rs(&root.join("out")), "frame_start": 9, "frame_end": 3}),

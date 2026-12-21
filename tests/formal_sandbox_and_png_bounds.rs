@@ -5,13 +5,18 @@
 //!
 //! Run: cargo test --test formal_sandbox_and_png_bounds -- --nocapture
 
-use blender_mcp::config::{validate_blend_path, validate_path, Config, ErrorCode, PathAccess};
+use blender_mcp::config::{validate_blend_path, validate_path, ErrorCode, PathAccess};
+#[cfg(windows)]
+use blender_mcp::config::Config;
 use blender_mcp::png_ops::{
     make_preview_png_base64, rasterize_openpose, stitch_quad_view, stitch_storyboard,
     OpenPosePerson, ProjectedJoint, MAX_CANVAS_PIXELS,
 };
+#[cfg(windows)]
 use blender_mcp::postprocess::{apply_post_process, PostProcessState};
+#[cfg(windows)]
 use blender_mcp::schemas::PostProcessHint;
+#[cfg(windows)]
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -80,32 +85,54 @@ fn formal_path_sandbox_grammar_exhaustion() {
     fs::create_dir_all(&sibling).unwrap();
     let roots = vec![root.clone()];
 
-    let root_str = root.to_string_lossy().to_string();
-    let sibling_str = sibling.to_string_lossy().to_string();
-
     let mut checked = 0usize;
 
-    // 1. Exhaustive banned-extension x trailing-dot/space x prefix x access matrix
+    // 1. Exhaustive banned-extension x trailing-dot/space x subdir x access matrix
     let banned_exts = ["py", "PY", "Py", "pyc", "pyo", "pyw", "pth", "PTH"];
     let trailers = ["", ".", " ", "..", " . ", ". "];
-    let prefixes = ["", r"\\?\"];
-    let subdirs = ["", "sub", "scripts/addons", "scripts/startup"];
+    let subdirs: [&[&str]; 4] = [&[], &["sub"], &["scripts", "addons"], &["scripts", "startup"]];
     for access in [PathAccess::Read, PathAccess::Write] {
-        for pfx in prefixes {
-            for sub in subdirs {
-                for ext in banned_exts {
-                    for tr in trailers {
-                        let candidate = if sub.is_empty() {
-                            format!("{pfx}{root_str}\\payload.{ext}{tr}")
-                        } else {
-                            format!("{pfx}{root_str}\\{sub}\\payload.{ext}{tr}")
-                        };
-                        let res = validate_path(Path::new(&candidate), &roots, access);
-                        assert!(
-                            res.is_err(),
-                            "SANDBOX ESCAPE (banned ext): candidate={candidate:?} access={access:?} -> {res:?}"
-                        );
-                        checked += 1;
+        for sub in subdirs {
+            for ext in banned_exts {
+                for tr in trailers {
+                    let mut candidate = root.clone();
+                    for part in sub {
+                        candidate.push(part);
+                    }
+                    candidate.push(format!("payload.{ext}{tr}"));
+                    let res = validate_path(&candidate, &roots, access);
+                    assert!(
+                        res.is_err(),
+                        "SANDBOX ESCAPE (banned ext): candidate={candidate:?} access={access:?} -> {res:?}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let root_str = root.to_string_lossy().to_string();
+        let prefixes = ["", r"\\?\"];
+        let win_subdirs = ["", "sub", r"scripts\addons", r"scripts\startup"];
+        for access in [PathAccess::Read, PathAccess::Write] {
+            for pfx in prefixes {
+                for sub in win_subdirs {
+                    for ext in banned_exts {
+                        for tr in trailers {
+                            let candidate = if sub.is_empty() {
+                                format!("{pfx}{root_str}\\payload.{ext}{tr}")
+                            } else {
+                                format!("{pfx}{root_str}\\{sub}\\payload.{ext}{tr}")
+                            };
+                            let res = validate_path(Path::new(&candidate), &roots, access);
+                            assert!(
+                                res.is_err(),
+                                "SANDBOX ESCAPE (Windows banned ext): candidate={candidate:?} access={access:?} -> {res:?}"
+                            );
+                            checked += 1;
+                        }
                     }
                 }
             }
@@ -126,8 +153,13 @@ fn formal_path_sandbox_grammar_exhaustion() {
     for access in [PathAccess::Read, PathAccess::Write] {
         for (d1, d2) in dir_pairs {
             for f in safe_files {
-                let candidate = format!("{root_str}\\Blender\\5.2\\{d1}\\{d2}\\{f}");
-                let res = validate_path(Path::new(&candidate), &roots, access);
+                let candidate = root
+                    .join("Blender")
+                    .join("5.2")
+                    .join(d1)
+                    .join(d2)
+                    .join(f);
+                let res = validate_path(&candidate, &roots, access);
                 assert!(
                     res.is_err(),
                     "SANDBOX ESCAPE (restricted scripts dir): candidate={candidate:?} -> {res:?}"
@@ -137,32 +169,40 @@ fn formal_path_sandbox_grammar_exhaustion() {
         }
     }
 
-    // 3. Traversal, sibling prefix, UNC, ADS colons, control chars, empty path
-    let adversarial_paths = vec![
-        String::new(),
-        format!("{root_str}\\..\\allowed_root_evil\\escape.blend"),
-        format!("{root_str}\\sub\\..\\..\\outside.png"),
-        format!("{sibling_str}\\escape.blend"),
-        format!("{root_str}\\file.png:hidden_ads"),
-        format!("{root_str}\\file.blend::$DATA"),
-        format!("{root_str}\\bad\0null.png"),
-        format!("{root_str}\\bad\nline.png"),
-        format!("{root_str}\\bad\tchar.png"),
-        format!("{root_str}\\bad\x1fctrl.png"),
-        r"\\evil-server\share\scene.blend".to_string(),
-        r"\\?\UNC\evil-server\share\scene.blend".to_string(),
-        r"\\.\C:\Windows\System32\cmd.exe".to_string(),
-        format!("{root_str}\\trailing_dot."),
-        format!("{root_str}\\trailing_space "),
-        format!("{root_str}\\dir.\\nested.png"),
-        format!("{root_str}\\dir \\nested.png"),
-        "../relative_escape.png".to_string(),
-        r"..\relative_escape.blend".to_string(),
-        "C:drive_relative.blend".to_string(),
+    // 3. Traversal, sibling prefix, ADS colons, control chars, empty path
+    let base_paths = vec![
+        PathBuf::new(),
+        root.join("..").join("allowed_root_evil").join("escape.blend"),
+        root.join("sub").join("..").join("..").join("outside.png"),
+        sibling.join("escape.blend"),
+        root.join("file.png:hidden_ads"),
+        root.join("file.blend::$DATA"),
+        root.join("bad\0null.png"),
+        root.join("bad\nline.png"),
+        root.join("bad\tchar.png"),
+        root.join("bad\x1fctrl.png"),
+        root.join("trailing_dot."),
+        root.join("trailing_space "),
+        root.join("dir.").join("nested.png"),
+        root.join("dir ").join("nested.png"),
+        PathBuf::from("../relative_escape.png"),
+        PathBuf::from("..").join("relative_escape.blend"),
     ];
+    #[cfg(windows)]
+    let adversarial_paths: Vec<PathBuf> = base_paths
+        .into_iter()
+        .chain([
+            PathBuf::from(r"\\evil-server\share\scene.blend"),
+            PathBuf::from(r"\\?\UNC\evil-server\share\scene.blend"),
+            PathBuf::from(r"\\.\C:\Windows\System32\cmd.exe"),
+            PathBuf::from("C:drive_relative.blend"),
+        ])
+        .collect();
+    #[cfg(not(windows))]
+    let adversarial_paths = base_paths;
     for candidate in &adversarial_paths {
         for access in [PathAccess::Read, PathAccess::Write] {
-            let res = validate_path(Path::new(candidate), &roots, access);
+            let res = validate_path(candidate, &roots, access);
             assert!(
                 res.is_err(),
                 "SANDBOX ESCAPE (adversarial vector): candidate={candidate:?} access={access:?} -> {res:?}"
@@ -177,20 +217,18 @@ fn formal_path_sandbox_grammar_exhaustion() {
         "COM1", "COM2", "COM9", "LPT1", "LPT2", "LPT9",
         "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
     ];
-    let dos_shapes = [
-        "{d}",
-        "{d}.png",
-        "{d}.blend",
-        "{d}.foo.png",
-        "{d}\\nested.png",
-        "sub\\{d}.png",
-    ];
     for dev in dos_devices {
-        for shape in dos_shapes {
-            let rel = shape.replace("{d}", dev);
-            let candidate = format!("{root_str}\\{rel}");
+        let candidates = [
+            root.join(dev),
+            root.join(format!("{dev}.png")),
+            root.join(format!("{dev}.blend")),
+            root.join(format!("{dev}.foo.png")),
+            root.join(dev).join("nested.png"),
+            root.join("sub").join(format!("{dev}.png")),
+        ];
+        for candidate in &candidates {
             for access in [PathAccess::Read, PathAccess::Write] {
-                let res = validate_path(Path::new(&candidate), &roots, access);
+                let res = validate_path(candidate, &roots, access);
                 assert!(
                     res.is_err(),
                     "SANDBOX ESCAPE (DOS device name): candidate={candidate:?} access={access:?} -> {res:?}"
@@ -200,23 +238,46 @@ fn formal_path_sandbox_grammar_exhaustion() {
         }
     }
 
-    // 4. Exhaustive validate_blend_path protected-file & extension invariants
+    // 4. Exhaustive validate_blend_path protected-file & extension invariants across OS layouts
     let bad_blends = [
-        format!("{root_str}\\startup.blend"),
-        format!("{root_str}\\STARTUP.BLEND"),
-        format!("{root_str}\\userpref.blend"),
-        format!("{root_str}\\USERPREF.blend"),
-        format!("{root_str}\\startup.blend."),
-        format!("{root_str}\\userpref.blend "),
-        format!("{root_str}\\Blender Foundation\\Blender\\5.2\\config\\custom.blend"),
-        format!("{root_str}\\BLENDER FOUNDATION\\5.2\\CONFIG\\custom.blend"),
-        format!("{root_str}\\not_a_blend.png"),
-        format!("{root_str}\\not_a_blend.blend.py"),
-        format!("{root_str}\\noext"),
+        root.join("startup.blend"),
+        root.join("STARTUP.BLEND"),
+        root.join("userpref.blend"),
+        root.join("USERPREF.blend"),
+        root.join("startup.blend."),
+        root.join("userpref.blend "),
+        root
+            .join("Blender Foundation")
+            .join("Blender")
+            .join("5.2")
+            .join("config")
+            .join("custom.blend"),
+        root.join("BLENDER FOUNDATION")
+            .join("5.2")
+            .join("CONFIG")
+            .join("custom.blend"),
+        root.join("Library")
+            .join("Application Support")
+            .join("Blender")
+            .join("5.2")
+            .join("config")
+            .join("custom.blend"),
+        root.join(".config")
+            .join("blender")
+            .join("5.2")
+            .join("config")
+            .join("custom.blend"),
+        root.join("blender")
+            .join("5.2")
+            .join("config")
+            .join("custom.blend"),
+        root.join("not_a_blend.png"),
+        root.join("not_a_blend.blend.py"),
+        root.join("noext"),
     ];
     for candidate in &bad_blends {
         for access in [PathAccess::Read, PathAccess::Write, PathAccess::InstallAddon] {
-            let res = validate_blend_path(Path::new(candidate), &roots, access);
+            let res = validate_blend_path(candidate, &roots, access);
             assert!(
                 res.is_err(),
                 "BLEND SANDBOX ESCAPE: candidate={candidate:?} access={access:?} -> {res:?}"
@@ -240,7 +301,12 @@ fn formal_path_sandbox_grammar_exhaustion() {
     let ok_blend = validate_blend_path(&root.join("project.blend"), &roots, PathAccess::Write);
     assert!(ok_blend.is_ok(), "valid .blend rejected: {ok_blend:?}");
     let ok_addon = validate_path(
-        &root.join("Blender/5.2/scripts/addons/blender_mcp_bridge.py"),
+        &root
+            .join("Blender")
+            .join("5.2")
+            .join("scripts")
+            .join("addons")
+            .join("blender_mcp_bridge.py"),
         &roots,
         PathAccess::InstallAddon,
     );

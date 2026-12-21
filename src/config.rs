@@ -1,3 +1,4 @@
+use crate::platform::{self, HostOs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
@@ -162,7 +163,14 @@ impl Config {
         let blender_executable = lookup("BLENDER_EXECUTABLE")
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_BLENDER_EXECUTABLE));
+            .unwrap_or_else(|| {
+                let path_env = lookup("PATH");
+                platform::default_blender_executable_for(
+                    HostOs::current(),
+                    path_env.as_deref(),
+                    |p| p.exists(),
+                )
+            });
 
         let blender_launcher = lookup("BLENDER_LAUNCHER")
             .filter(|s| !s.trim().is_empty())
@@ -202,23 +210,17 @@ impl Config {
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
-                let local_app_data = lookup("LOCALAPPDATA")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(std::env::temp_dir);
-                local_app_data
-                    .join("rust-blender-mcp")
-                    .join("instance.json")
+                platform::default_instance_file_for(
+                    HostOs::current(),
+                    |k| lookup(k),
+                    &std::env::temp_dir(),
+                )
             });
 
         let default_render_dir = std::env::temp_dir().join("blender_mcp_renders");
 
         let allowed_roots = match lookup("BLENDER_MCP_ROOTS").filter(|s| !s.trim().is_empty()) {
-            Some(raw) => raw
-                .split(';')
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .collect(),
+            Some(raw) => platform::split_roots_env(HostOs::current(), &raw),
             None => {
                 let mut roots = Vec::new();
                 if let Ok(cwd) = std::env::current_dir() {
@@ -262,17 +264,11 @@ impl Config {
         if validate_path(&self.default_render_dir, &self.allowed_roots, PathAccess::Write).is_ok() {
             return self.default_render_dir.clone();
         }
-        let is_windows_fonts = |p: &Path| {
-            p.to_string_lossy()
-                .replace('/', "\\")
-                .to_ascii_lowercase()
-                .contains("\\windows\\fonts")
-        };
         let pick = self
             .allowed_roots
             .iter()
             .find(|root| {
-                !is_windows_fonts(root)
+                !platform::is_system_font_dir(root)
                     && validate_path(
                         &root.join("blender_mcp_renders"),
                         &self.allowed_roots,
@@ -482,17 +478,37 @@ fn trim_trailing_dot_space(s: &str) -> &str {
     s.trim_end_matches(['.', ' '])
 }
 
-fn lower_components(path: &Path) -> Vec<String> {
+fn path_components(path: &Path, lowercase: bool) -> Vec<String> {
     path.components()
         .filter_map(|c| match c {
-            Component::Prefix(p) => Some(p.as_os_str().to_string_lossy().to_ascii_lowercase()),
+            Component::Prefix(p) => {
+                let raw = p.as_os_str().to_string_lossy();
+                Some(if lowercase {
+                    raw.to_ascii_lowercase()
+                } else {
+                    raw.into_owned()
+                })
+            }
             Component::RootDir => Some("/".to_string()),
-            Component::Normal(s) => Some(
-                trim_trailing_dot_space(&s.to_string_lossy()).to_ascii_lowercase(),
-            ),
+            Component::Normal(s) => {
+                let raw = s.to_string_lossy();
+                Some(if lowercase {
+                    trim_trailing_dot_space(&raw).to_ascii_lowercase()
+                } else {
+                    raw.into_owned()
+                })
+            }
             Component::CurDir | Component::ParentDir => None,
         })
         .collect()
+}
+
+fn lower_components(path: &Path) -> Vec<String> {
+    path_components(path, true)
+}
+
+fn root_prefix_components(path: &Path) -> Vec<String> {
+    path_components(path, !cfg!(target_os = "linux"))
 }
 
 /// Rejects control characters (incl. NUL, which C-level path APIs treat as a
@@ -649,11 +665,11 @@ pub fn validate_path(
         ));
     }
 
-    let target_comps = lower_components(&resolved);
+    let target_comps = root_prefix_components(&resolved);
     let mut allowed = false;
     for root in roots {
         let norm_root = canonicalize_preserving_nonexistent(root).unwrap_or_else(|_| root.clone());
-        let root_comps = lower_components(&norm_root);
+        let root_comps = root_prefix_components(&norm_root);
         if !root_comps.is_empty()
             && target_comps.len() >= root_comps.len()
             && target_comps[..root_comps.len()] == root_comps[..]
@@ -718,16 +734,14 @@ pub fn validate_blend_path(
     }
 
     let comps = lower_components(&resolved);
-    if let Some(pos) = comps.iter().position(|c| c == "blender foundation") {
-        if comps[pos + 1..].iter().any(|c| c == "config") {
-            return Err(McpError::new(
-                ErrorCode::Unauthorized,
-                format!(
-                    "Blender user config directory is protected: {}",
-                    resolved.display()
-                ),
-            ));
-        }
+    if platform::is_blender_config_dir(&comps) {
+        return Err(McpError::new(
+            ErrorCode::Unauthorized,
+            format!(
+                "Blender user config directory is protected: {}",
+                resolved.display()
+            ),
+        ));
     }
 
     Ok(resolved)
@@ -748,7 +762,7 @@ pub(crate) mod tests {
         let ok = validate_path(&base.join("scene.blend"), &roots, PathAccess::Write);
         assert!(ok.is_ok(), "expected valid path under root, got {:?}", ok);
 
-        let traversal = validate_path(Path::new(r"..\secret.blend"), &roots, PathAccess::Read);
+        let traversal = validate_path(Path::new("../secret.blend"), &roots, PathAccess::Read);
         assert_eq!(traversal.unwrap_err().code, ErrorCode::InvalidParams);
 
         let py_file = validate_path(&base.join("evil.PY"), &roots, PathAccess::Write);
@@ -769,7 +783,7 @@ pub(crate) mod tests {
         assert!(install_ok.is_ok());
 
         let outside = validate_path(
-            Path::new(r"C:\Windows\System32\calc.exe"),
+            &base.parent().unwrap().join("mcp_cfg_outside_calc.exe"),
             &roots,
             PathAccess::Read,
         );
@@ -855,8 +869,31 @@ pub(crate) mod tests {
             .join("x.blend");
         assert!(validate_blend_path(&reversed, &roots, PathAccess::Read).is_ok());
 
+        for protected in [
+            base.join("Library")
+                .join("Application Support")
+                .join("Blender")
+                .join("5.2")
+                .join("config")
+                .join("x.blend"),
+            base.join(".config")
+                .join("blender")
+                .join("5.2")
+                .join("config")
+                .join("x.blend"),
+        ] {
+            assert_eq!(
+                validate_blend_path(&protected, &roots, PathAccess::Write)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::Unauthorized,
+                "{:?}",
+                protected
+            );
+        }
+
         assert_eq!(
-            validate_blend_path(Path::new(r"..\x.blend"), &roots, PathAccess::Read)
+            validate_blend_path(Path::new("../x.blend"), &roots, PathAccess::Read)
                 .unwrap_err()
                 .code,
             ErrorCode::InvalidParams
@@ -873,7 +910,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             validate_blend_path(
-                Path::new(r"C:\Windows\System32\x.blend"),
+                &base.parent().unwrap().join("mcp_cfg_outside_x.blend"),
                 &roots,
                 PathAccess::Read
             )

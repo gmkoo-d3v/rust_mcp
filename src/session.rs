@@ -1,15 +1,10 @@
 use crate::bridge::BridgeClient;
 use crate::config::{is_loopback_host, AutoLaunchMode, Config, ErrorCode, InstanceInfo, McpError};
+use crate::platform::{self, HostOs, SpawnKind};
 use serde_json::{json, Value};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-
-const DETACHED_PROCESS: u32 = 0x0000_0008;
-const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
@@ -109,14 +104,7 @@ impl SessionManager {
     }
 
     pub fn resolve_addon_target(appdata: &Path) -> PathBuf {
-        appdata
-            .join("Blender Foundation")
-            .join("Blender")
-            .join("5.2")
-            .join("scripts")
-            .join("addons")
-            .join("blender_mcp_bridge")
-            .join("__init__.py")
+        platform::resolve_addon_target_for(HostOs::current(), appdata)
     }
 
     fn resolve_token(&self) -> Result<String, McpError> {
@@ -186,7 +174,6 @@ impl SessionManager {
         background: bool,
         factory_startup: bool,
         parent_pid: Option<u32>,
-        flags: u32,
     ) -> Command {
         let mut cmd = Command::new(exe);
         if background {
@@ -207,21 +194,14 @@ impl SessionManager {
         }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(flags);
+            .stderr(Stdio::null());
         self.apply_common_bridge_env(&mut cmd);
         cmd
     }
 
     fn apply_common_bridge_env(&self, cmd: &mut Command) {
         cmd.env("BLENDER_MCP_INSTANCE_FILE", &self.cfg.instance_file);
-        let roots_str = self
-            .cfg
-            .allowed_roots
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join(";");
+        let roots_str = platform::join_roots_env(HostOs::current(), &self.cfg.allowed_roots);
         if !roots_str.is_empty() {
             cmd.env("BLENDER_MCP_ROOTS", roots_str);
         }
@@ -311,10 +291,9 @@ impl SessionManager {
             true,
             factory_startup,
             Some(parent_pid),
-            CREATE_NO_WINDOW,
         );
 
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = platform::spawn_bridge_command(&mut cmd, SpawnKind::Headless).map_err(|e| {
             McpError::new(
                 ErrorCode::IoError,
                 format!(
@@ -371,34 +350,15 @@ impl SessionManager {
             .as_deref()
             .unwrap_or(&self.cfg.blender_executable);
 
-        let primary_flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB;
-        let mut child = match self
-            .build_bridge_command(exe, false, factory_startup, None, primary_flags)
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) if e.raw_os_error() == Some(5) => self
-                .build_bridge_command(
-                    exe,
-                    false,
-                    factory_startup,
-                    None,
-                    DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
-                )
-                .spawn()
-                .map_err(|e2| {
-                    McpError::new(
-                        ErrorCode::IoError,
-                        format!("Failed launching GUI Blender '{}': {}", exe.display(), e2),
-                    )
-                })?,
-            Err(e) => {
-                return Err(McpError::new(
+        let mut cmd = self.build_bridge_command(exe, false, factory_startup, None);
+        let mut child = platform::spawn_bridge_command(&mut cmd, SpawnKind::DetachedGui).map_err(
+            |e| {
+                McpError::new(
                     ErrorCode::IoError,
                     format!("Failed launching GUI Blender '{}': {}", exe.display(), e),
-                ));
-            }
-        };
+                )
+            },
+        )?;
 
         let startup_timeout = Duration::from_millis(self.cfg.startup_timeout_ms);
         let watched = if is_direct_exe {
@@ -425,13 +385,17 @@ impl SessionManager {
     }
 
     pub fn install_addon(&self) -> Result<Value, McpError> {
-        let appdata = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .ok_or_else(|| McpError::new(ErrorCode::IoError, "APPDATA env var is missing"))?;
-        self.install_addon_to(&appdata)
+        let target =
+            platform::default_addon_target_for(HostOs::current(), |k| std::env::var(k).ok())?;
+        self.install_addon_to_target(&target)
     }
 
     pub fn install_addon_to(&self, appdata: &Path) -> Result<Value, McpError> {
+        let target = Self::resolve_addon_target(appdata);
+        self.install_addon_to_target(&target)
+    }
+
+    fn install_addon_to_target(&self, target: &Path) -> Result<Value, McpError> {
         if !self.cfg.bridge_script.exists() {
             return Err(McpError::new(
                 ErrorCode::NotFound,
@@ -441,7 +405,6 @@ impl SessionManager {
                 ),
             ));
         }
-        let target = Self::resolve_addon_target(appdata);
         if let Some(addon_dir) = target.parent() {
             std::fs::create_dir_all(addon_dir).map_err(|e| {
                 McpError::new(
@@ -458,7 +421,7 @@ impl SessionManager {
                 }
             }
         }
-        std::fs::copy(&self.cfg.bridge_script, &target).map_err(|e| {
+        std::fs::copy(&self.cfg.bridge_script, target).map_err(|e| {
             McpError::new(
                 ErrorCode::IoError,
                 format!("Failed copying addon to '{}': {}", target.display(), e),
@@ -749,12 +712,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_addon_install_target_resolves_appdata_blender_5_2() {
-        let target =
-            SessionManager::resolve_addon_target(Path::new(r"C:\Users\alice\AppData\Roaming"));
-        assert!(target
-            .to_string_lossy()
-            .ends_with(r"Blender Foundation\Blender\5.2\scripts\addons\blender_mcp_bridge\__init__.py"));
+    fn test_addon_install_target_resolves_host_blender_5_2_layout() {
+        let base = Path::new("blender-mcp-base");
+        let target = SessionManager::resolve_addon_target(base);
+        let tail: &[&str] = match HostOs::current() {
+            HostOs::Windows => &[
+                "Blender Foundation",
+                "Blender",
+                "5.2",
+                "scripts",
+                "addons",
+                "blender_mcp_bridge",
+                "__init__.py",
+            ],
+            HostOs::MacOs => &[
+                "Library",
+                "Application Support",
+                "Blender",
+                "5.2",
+                "scripts",
+                "addons",
+                "blender_mcp_bridge",
+                "__init__.py",
+            ],
+            HostOs::Linux => &[
+                "blender",
+                "5.2",
+                "scripts",
+                "addons",
+                "blender_mcp_bridge",
+                "__init__.py",
+            ],
+        };
+        let mut expected = base.to_path_buf();
+        for part in tail {
+            expected.push(part);
+        }
+        assert_eq!(target, expected);
     }
 
     #[test]
@@ -856,12 +850,13 @@ mod tests {
         std::fs::write(src.join("bridge").join("stray.txt"), b"x").unwrap();
 
         let appdata = root.join("AppDataRoaming");
-        let addons_root = appdata
-            .join("Blender Foundation")
-            .join("Blender")
-            .join("5.2")
-            .join("scripts")
-            .join("addons");
+        let target = SessionManager::resolve_addon_target(&appdata);
+        let addons_root = target
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
         let third_party_bridge = addons_root.join("bridge");
         std::fs::create_dir_all(&third_party_bridge).unwrap();
         std::fs::write(third_party_bridge.join("keep.txt"), b"third-party").unwrap();
@@ -872,7 +867,6 @@ mod tests {
         let mgr = SessionManager::new(cfg);
         let res = mgr.install_addon_to(&appdata).expect("install_addon_to");
         assert_eq!(res["installed"], true);
-        let target = SessionManager::resolve_addon_target(&appdata);
         assert!(target.is_file(), "addon entrypoint not copied: {:?}", target);
         assert!(
             !addons_root.join("blender_mcp_bridge.py").exists(),
@@ -1033,14 +1027,7 @@ mod tests {
         cfg.instance_file = inst_path;
         let mut mgr = SessionManager::new(cfg);
         // Simulate an owned headless child whose active_token was already cleared (e.g. crash/probe fail).
-        let dummy_child = Command::new("cmd")
-            .args(["/C", "exit", "0"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .unwrap();
+        let dummy_child = platform::spawn_noop_child();
         mgr.owned_headless = Some(OwnedHeadless {
             child: dummy_child,
             host: "127.0.0.1".to_string(),
@@ -1118,14 +1105,7 @@ mod tests {
 
         let cfg = Config::from_lookup(|_| None);
         let mut mgr = SessionManager::new(cfg);
-        let dummy_child = Command::new("cmd")
-            .args(["/C", "exit", "0"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .unwrap();
+        let dummy_child = platform::spawn_noop_child();
         mgr.owned_headless = Some(OwnedHeadless {
             child: dummy_child,
             host: "127.0.0.1".to_string(),

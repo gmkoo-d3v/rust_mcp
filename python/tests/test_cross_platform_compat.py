@@ -279,24 +279,68 @@ class TestPlatformPolicies(unittest.TestCase):
                 platform_compat._vse_system_font_candidates_for("linux", token), list
             )
 
-    def test_default_mcp_binary_prefers_release_then_debug_then_legacy(self):
+    def test_default_mcp_binary_prefers_debug_then_release_then_legacy(self):
         root = Path("/repo")
         win_candidates = platform_compat._mcp_binary_candidates_for("windows", root)
         self.assertEqual(
             [p.as_posix() for p in win_candidates[:4]],
             [
-                "/repo/target/release/blender-mcp.exe",
-                "/repo/target/release/blender-mcp",
                 "/repo/target/debug/blender-mcp.exe",
                 "/repo/target/debug/blender-mcp",
+                "/repo/target/release/blender-mcp.exe",
+                "/repo/target/release/blender-mcp",
             ],
         )
-        posix_candidates = platform_compat._mcp_binary_candidates_for("linux", root)
-        self.assertEqual(posix_candidates[0].as_posix(), "/repo/target/release/blender-mcp")
         self.assertIn(
             "/repo/target/x86_64-pc-windows-gnu/debug/blender-mcp.exe",
             [p.as_posix() for p in win_candidates],
         )
+        win_release = platform_compat._mcp_binary_candidates_for(
+            "windows", root, prefer_release=True
+        )
+        self.assertEqual(
+            [p.as_posix() for p in win_release[:2]],
+            [
+                "/repo/target/release/blender-mcp.exe",
+                "/repo/target/release/blender-mcp",
+            ],
+        )
+        for os_name in ("linux", "macos"):
+            for prefer_release in (False, True):
+                candidates = platform_compat._mcp_binary_candidates_for(
+                    os_name, root, prefer_release=prefer_release
+                )
+                expected = (
+                    ["/repo/target/release/blender-mcp", "/repo/target/debug/blender-mcp"]
+                    if prefer_release
+                    else ["/repo/target/debug/blender-mcp", "/repo/target/release/blender-mcp"]
+                )
+                self.assertEqual([p.as_posix() for p in candidates], expected)
+                self.assertFalse(
+                    any(
+                        p.suffix == ".exe" or "x86_64-pc-windows-gnu" in p.as_posix()
+                        for p in candidates
+                    ),
+                    candidates,
+                )
+
+    def test_default_mcp_binary_uses_fresh_debug_build_by_default(self):
+        tmp = Path(tempfile.mkdtemp(prefix="bmb_mcp_bin_"))
+        try:
+            repo = tmp / "repo"
+            debug_bin = repo / "target" / "debug" / "blender-mcp"
+            release_bin = repo / "target" / "release" / "blender-mcp"
+            debug_bin.parent.mkdir(parents=True)
+            release_bin.parent.mkdir(parents=True)
+            debug_bin.write_bytes(b"debug")
+            release_bin.write_bytes(b"release")
+            with mock.patch.object(platform_compat, "current_os", return_value="linux"):
+                self.assertEqual(platform_compat.default_mcp_binary(repo), debug_bin)
+                self.assertEqual(
+                    platform_compat.default_mcp_binary(repo, prefer_release=True), release_bin
+                )
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 class TestSecurityCrossPlatform(unittest.TestCase):

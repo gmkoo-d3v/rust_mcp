@@ -493,24 +493,37 @@ def resolve_vse_font_path(token: str) -> Path | None:
     return fc_match_font(token)
 
 
-def _mcp_binary_candidates_for(os_name: str, repo_root: Path) -> list[Path]:
+def _mcp_binary_candidates_for(
+    os_name: str, repo_root: Path, prefer_release: bool = False
+) -> list[Path]:
     target = Path(repo_root) / "target"
+    if os_name != "windows":
+        bases = (
+            (target / "release", target / "debug")
+            if prefer_release
+            else (target / "debug", target / "release")
+        )
+        return [base / "blender-mcp" for base in bases]
     legacy = target / "x86_64-pc-windows-gnu"
-    names = (
-        ("blender-mcp.exe", "blender-mcp")
-        if os_name == "windows"
-        else ("blender-mcp", "blender-mcp.exe")
+    names = ("blender-mcp.exe", "blender-mcp")
+    primary = (
+        (target / "release", target / "debug")
+        if prefer_release
+        else (target / "debug", target / "release")
     )
-    candidates: list[Path] = []
-    for base in (target / "release", target / "debug", legacy / "release", legacy / "debug"):
-        for name in names:
-            candidates.append(base / name)
-    return candidates
+    legacy_bases = (
+        (legacy / "release", legacy / "debug")
+        if prefer_release
+        else (legacy / "debug", legacy / "release")
+    )
+    return [
+        base / name for base in (*primary, *legacy_bases) for name in names
+    ]
 
 
-def default_mcp_binary(repo_root: Path | None = None) -> Path:
+def default_mcp_binary(repo_root: Path | None = None, prefer_release: bool = False) -> Path:
     root = Path(repo_root) if repo_root is not None else Path.cwd()
-    candidates = _mcp_binary_candidates_for(current_os(), root)
+    candidates = _mcp_binary_candidates_for(current_os(), root, prefer_release)
     for candidate in candidates:
         if candidate.is_file():
             return candidate

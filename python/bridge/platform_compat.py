@@ -186,13 +186,14 @@ _FC_MATCH_FAMILIES = {
     "serif": "serif",
     "mono": "monospace",
     "noto": "Noto Sans CJK KR",
-    "apple_gothic": "AppleGothic",
     "malgun": "sans-serif",
     "malgunbd": "sans-serif:weight=bold",
     "gulim": "sans-serif",
     "batang": "serif",
     "dotum": "sans-serif",
 }
+
+_FC_MATCH_FONT_EXTS = (".ttf", ".ttc", ".otf")
 
 
 def current_os() -> str:
@@ -462,7 +463,9 @@ def fc_match_font(token: str) -> Path | None:
     fc_match = shutil.which("fc-match")
     if not fc_match:
         return None
-    family = _FC_MATCH_FAMILIES.get((token or "default").strip().lower(), "sans-serif")
+    family = _FC_MATCH_FAMILIES.get((token or "default").strip().lower())
+    if family is None:
+        return None
     try:
         proc = subprocess.run(
             [fc_match, "-f", "%{file}", family],
@@ -478,12 +481,14 @@ def fc_match_font(token: str) -> Path | None:
     if not lines:
         return None
     candidate = Path(lines[0])
-    return candidate if candidate.is_file() else None
+    if candidate.is_file() and candidate.suffix.lower() in _FC_MATCH_FONT_EXTS:
+        return candidate
+    return None
 
 
 def resolve_vse_font_path(token: str) -> Path | None:
     for candidate in vse_system_font_candidates(token):
-        if candidate.exists():
+        if candidate.is_file():
             return candidate
     return fc_match_font(token)
 

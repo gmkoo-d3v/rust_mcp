@@ -587,6 +587,34 @@ class TestVseEncoderAndFontPolicy(unittest.TestCase):
                 vse._vse_font("malgun")
             self.assertEqual(ctx.exception.code, "NOT_FOUND")
 
+    def test_fc_match_rejects_non_truetype_fonts_and_apple_gothic(self):
+        ttf = self.tmp / "font.ttf"
+        ttf.write_bytes(b"fake-font")
+        with mock.patch.object(platform_compat, "current_os", return_value="linux"), \
+             mock.patch.object(platform_compat.shutil, "which", return_value="/usr/bin/fc-match"):
+            for output in (
+                "/usr/share/fonts/X11/misc/font.pcf.gz\n",
+                "/usr/share/fonts/type1/font.pfb\n",
+                "/usr/share/fonts/misc/font.bdf\n",
+            ):
+                proc = types.SimpleNamespace(returncode=0, stdout=output, stderr="")
+                with mock.patch.object(platform_compat.subprocess, "run", return_value=proc):
+                    self.assertIsNone(platform_compat.fc_match_font("default"), output)
+            proc = types.SimpleNamespace(returncode=0, stdout=f"{ttf}\n", stderr="")
+            with mock.patch.object(platform_compat.subprocess, "run", return_value=proc) as run:
+                self.assertEqual(platform_compat.fc_match_font("default"), ttf)
+                run.assert_called_once()
+            with mock.patch.object(platform_compat.subprocess, "run", return_value=proc) as run:
+                self.assertIsNone(platform_compat.fc_match_font("apple_gothic"))
+                run.assert_not_called()
+
+    def test_resolve_vse_font_path_requires_regular_file(self):
+        fake_dir = self.tmp / "dir.ttf"
+        fake_dir.mkdir()
+        with mock.patch.object(platform_compat, "vse_system_font_candidates", return_value=[fake_dir]), \
+             mock.patch.object(platform_compat, "fc_match_font", return_value=None):
+            self.assertIsNone(platform_compat.resolve_vse_font_path("default"))
+
     def test_subtitle_without_system_font_uses_builtin_font(self):
         bpy.ops.wm.read_factory_settings(use_empty=True)
         bmb.handle_vse_edit(

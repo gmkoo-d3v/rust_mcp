@@ -410,7 +410,7 @@ class BridgeRequestHandler(socketserver.BaseRequestHandler):
             bridge._conn_sem.release()
 
 class HardenedTCPServer(socketserver.ThreadingTCPServer):
-    allow_reuse_address = False
+    allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
 
     def __init__(self, server_address, handler_cls, bridge):

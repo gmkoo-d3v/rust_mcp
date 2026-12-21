@@ -435,6 +435,12 @@ class TestSecurityCrossPlatform(unittest.TestCase):
 
 
 class TestPosixParentWatchdog(unittest.TestCase):
+    def test_hardened_tcp_server_reuse_address_matches_platform(self):
+        self.assertEqual(
+            transport.HardenedTCPServer.allow_reuse_address,
+            sys.platform != "win32",
+        )
+
     def test_reparented_child_is_dead_without_kill_probe(self):
         calls = []
 

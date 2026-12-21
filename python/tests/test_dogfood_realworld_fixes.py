@@ -369,7 +369,7 @@ class TestDogfoodRealWorldFixes(unittest.TestCase):
             "output_dir": str(self.tmp / "vse_out"),
             "filepath": str(custom_mp4),
             "frame_start": 1, "frame_end": 4,
-            "encode": True, "encoder": "h264_nvenc", "preset": "p5", "cq": 23,
+            "encode": True, "encoder": "auto", "preset": "p5", "cq": 23,
         }))
         self.assertEqual(os.path.normcase(ren["mp4_path"]), os.path.normcase(str(custom_mp4)))
         self.assertTrue(custom_mp4.is_file() and custom_mp4.stat().st_size > 500)

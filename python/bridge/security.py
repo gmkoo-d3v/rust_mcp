@@ -1,10 +1,12 @@
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 from pathlib import Path
 
+from . import platform_compat
 from .errors import BridgeError
 
 
@@ -12,8 +14,7 @@ def default_instance_file() -> Path:
     override = os.environ.get("BLENDER_MCP_INSTANCE_FILE")
     if override:
         return Path(override)
-    local_app = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
-    return Path(local_app) / "rust-blender-mcp" / "instance.json"
+    return platform_compat.default_instance_file()
 
 def write_instance_json_atomic(port: int, token: str, pid: int, path: Path | None = None) -> Path:
     target = path or default_instance_file()
@@ -42,7 +43,7 @@ def write_instance_json_atomic(port: int, token: str, pid: int, path: Path | Non
 def configured_roots() -> list[Path]:
     raw = os.environ.get("BLENDER_MCP_ROOTS", "").strip()
     if raw:
-        return [Path(p.strip()) for p in raw.split(";") if p.strip()]
+        return platform_compat.split_roots_env(raw)
     return [Path.cwd(), Path(tempfile.gettempdir()) / "blender_mcp_renders"]
 
 _WINDOWS_RESERVED_DEVICES = frozenset({
@@ -66,6 +67,12 @@ def _is_windows_reserved_device_name(component: str) -> bool:
 
 def _lower_parts(path: Path) -> tuple[str, ...]:
     return tuple(_trim_trailing_dot_space(str(p).replace("\\", "/")).lower() for p in path.parts)
+
+
+def _root_prefix_parts(path: Path) -> tuple[str, ...]:
+    if sys.platform.startswith("linux"):
+        return tuple(str(p) for p in path.parts)
+    return _lower_parts(path)
 
 def validate_safe_path(raw_path: str, allow_addon: bool = False) -> Path:
     if not raw_path or not isinstance(raw_path, str):
@@ -113,11 +120,11 @@ def validate_safe_path(raw_path: str, allow_addon: bool = False) -> Path:
             if parts[i] == "scripts" and parts[i + 1] in ("addons", "startup"):
                 raise BridgeError("UNAUTHORIZED", f"Restricted Blender scripts/{parts[i + 1]} path")
 
-    target_parts = _lower_parts(resolved)
+    target_parts = _root_prefix_parts(resolved)
     allowed = False
     for r in roots:
         r_abs = Path(os.path.abspath(os.path.realpath(str(r))))
-        r_parts = _lower_parts(r_abs)
+        r_parts = _root_prefix_parts(r_abs)
         if r_parts and len(target_parts) >= len(r_parts) and target_parts[: len(r_parts)] == r_parts:
             allowed = True
             break
@@ -142,7 +149,6 @@ def validate_safe_blend_path(raw_path: str, for_write: bool = False) -> Path:
     if trimmed_name.lower() in ("startup.blend", "userpref.blend"):
         raise BridgeError("UNAUTHORIZED", f"Blender startup/preferences file is forbidden: {resolved.name}")
     parts = _lower_parts(resolved)
-    for i, part in enumerate(parts):
-        if part == "blender foundation" and "config" in parts[i + 1 :]:
-            raise BridgeError("UNAUTHORIZED", "Blender configuration directory is forbidden")
+    if platform_compat.is_blender_config_dir(parts):
+        raise BridgeError("UNAUTHORIZED", "Blender configuration directory is forbidden")
     return resolved

@@ -101,6 +101,7 @@ else:
 
 for _module_name in (
     "errors",
+    "platform_compat",
     "security",
     "common",
     "scene",

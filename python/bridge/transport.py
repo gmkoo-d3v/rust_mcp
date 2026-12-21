@@ -1,6 +1,5 @@
 import copy
 import ctypes
-import ctypes.wintypes
 import hmac
 import itertools
 import json
@@ -249,39 +248,68 @@ class _BufferedSocketLines:
                 return line
             self.buf.extend(chunk)
 
+def _posix_parent_alive(parent_pid: int, direct_parent: bool, getppid=None, kill=None) -> bool:
+    getppid = getppid or os.getppid
+    kill = kill or os.kill
+    if direct_parent and getppid() != parent_pid:
+        return False
+    try:
+        kill(parent_pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+    return True
+
+
 class ParentWatchdog:
     def __init__(self, parent_pid: int | None):
         self.parent_pid = parent_pid
         self._handle = None
         self._kernel32 = None
         self._parent_dead = False
-        if sys.platform == "win32" and parent_pid and parent_pid > 0:
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            k32.OpenProcess.argtypes = [
-                ctypes.wintypes.DWORD,
-                ctypes.wintypes.BOOL,
-                ctypes.wintypes.DWORD,
-            ]
-            k32.OpenProcess.restype = ctypes.wintypes.HANDLE
-            k32.WaitForSingleObject.argtypes = [ctypes.wintypes.HANDLE, ctypes.wintypes.DWORD]
-            k32.WaitForSingleObject.restype = ctypes.wintypes.DWORD
-            k32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
-            k32.CloseHandle.restype = ctypes.wintypes.BOOL
-            h = k32.OpenProcess(SYNCHRONIZE_ACCESS, False, int(parent_pid))
-            if h:
-                self._kernel32 = k32
-                self._handle = h
+        self._direct_parent = False
+        if parent_pid and parent_pid > 0:
+            if sys.platform == "win32":
+                import ctypes.wintypes
+
+                k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                k32.OpenProcess.argtypes = [
+                    ctypes.wintypes.DWORD,
+                    ctypes.wintypes.BOOL,
+                    ctypes.wintypes.DWORD,
+                ]
+                k32.OpenProcess.restype = ctypes.wintypes.HANDLE
+                k32.WaitForSingleObject.argtypes = [
+                    ctypes.wintypes.HANDLE,
+                    ctypes.wintypes.DWORD,
+                ]
+                k32.WaitForSingleObject.restype = ctypes.wintypes.DWORD
+                k32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+                k32.CloseHandle.restype = ctypes.wintypes.BOOL
+                h = k32.OpenProcess(SYNCHRONIZE_ACCESS, False, int(parent_pid))
+                if h:
+                    self._kernel32 = k32
+                    self._handle = h
+                else:
+                    # ERROR_INVALID_PARAMETER (87) means the parent PID no longer exists.
+                    if ctypes.get_last_error() == 87:
+                        self._parent_dead = True
             else:
-                # ERROR_INVALID_PARAMETER (87) means the parent PID no longer exists.
-                if ctypes.get_last_error() == 87:
-                    self._parent_dead = True
+                self._direct_parent = os.getppid() == parent_pid
 
     def parent_alive(self) -> bool:
         if self._parent_dead:
             return False
-        if not self._handle or not self._kernel32:
+        if sys.platform == "win32":
+            if not self._handle or not self._kernel32:
+                return True
+            return self._kernel32.WaitForSingleObject(self._handle, 0) == WAIT_TIMEOUT
+        if not self.parent_pid or self.parent_pid <= 0:
             return True
-        return self._kernel32.WaitForSingleObject(self._handle, 0) == WAIT_TIMEOUT
+        return _posix_parent_alive(self.parent_pid, self._direct_parent)
 
     def close(self):
         if self._handle and self._kernel32:

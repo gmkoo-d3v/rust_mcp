@@ -1652,8 +1652,6 @@ class TestStage3ThermosFixes(unittest.TestCase):
             bmb.shutdown_singleton()
 
     def test_p1_parent_watchdog_detects_already_dead_pid(self):
-        if sys.platform != "win32":
-            self.skipTest("Windows-only watchdog check")
         import subprocess
         proc = subprocess.Popen([sys.executable, "-c", "pass"])
         proc.wait(timeout=10)

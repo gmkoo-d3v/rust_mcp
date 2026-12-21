@@ -487,13 +487,14 @@ class TestVseReviewRollback84(unittest.TestCase):
                      + sorted((out / "frames").glob("frame_*.png"))),
             before,
         )
-        # (b) encode failure: 17x17 is below NVENC's minimum.
+        # (b) explicit encoder failure: 17x17 is not divisible by 2 for yuv420p.
         write_tone(bad, seconds=1.0)
         with self.assertRaises(bmb.BridgeError) as ctx:
             self.call(
                 {"action": "render", "scene_name": self.scene_name,
                  "output_dir": str(out), "frame_start": 1, "frame_end": 4,
                  "fps": 12, "encode": True, "audio": True,
+                 "encoder": "libx264",
                  "resolution_x": 17, "resolution_y": 17}
             )
         details = ctx.exception.details or {}

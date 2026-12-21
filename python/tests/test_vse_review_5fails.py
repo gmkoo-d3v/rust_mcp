@@ -287,7 +287,7 @@ class TestVseReview5Fails(unittest.TestCase):
             first = self.render("X9", "x9", 1, 12, encode=True, audio=True)
         except bmb.BridgeError as exc:
             if exc.code == "UNSUPPORTED":
-                self.skipTest("h264_nvenc is not available")
+                self.skipTest("no H.264 encoder is available")
             raise
         first_wav = Path(first["audio"]["path"])
         first_mp4 = Path(first["mp4_path"])

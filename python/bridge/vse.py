@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from dataclasses import dataclass
 import errno
 import json
 import math
@@ -9,12 +10,14 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Callable
 
 import bpy
 from bpy_extras import anim_utils
 import aud
 import numpy as np
 
+from . import platform_compat
 from .errors import BridgeError
 from .security import sanitize_name, validate_safe_blend_path, validate_safe_path
 
@@ -29,12 +32,125 @@ VSE_CUSTOM_STATE_KEYS = (VSE_MANAGED_KEYS,)
 
 VSE_GRADE_STRIP = "_vse_grade"
 
-VSE_FONT_TOKENS = {
-    "malgun": r"C:\Windows\Fonts\malgun.ttf",
-    "malgunbd": r"C:\Windows\Fonts\malgunbd.ttf",
-    "gulim": r"C:\Windows\Fonts\gulim.ttc",
-    "batang": r"C:\Windows\Fonts\batang.ttc",
-    "dotum": r"C:\Windows\Fonts\dotum.ttf",
+VSE_FONT_TOKENS = platform_compat.VSE_FONT_TOKENS
+
+VSE_ENCODERS = platform_compat.VSE_ENCODERS
+
+VSE_HARDWARE_ENCODERS = platform_compat.VSE_HARDWARE_ENCODERS
+
+VSE_ENCODER_VENDORS = {
+    "h264_nvenc": "NVIDIA",
+    "h264_videotoolbox": "Apple",
+    "h264_vaapi": "VAAPI",
+    "h264_amf": "AMD",
+    "h264_qsv": "Intel",
+    "libx264": "x264",
+}
+
+_X264_PRESETS = {
+    "p1": "ultrafast",
+    "p2": "superfast",
+    "p3": "veryfast",
+    "p4": "faster",
+    "p5": "fast",
+    "p6": "medium",
+    "p7": "slow",
+}
+
+
+def _vse_videotoolbox_quality(cq: int) -> int:
+    return max(1, min(100, round((51 - cq) * 100 / 51)))
+
+
+def _vse_nvenc_args(preset: str, cq: int) -> list[str]:
+    return [
+        "-c:v",
+        "h264_nvenc",
+        "-preset",
+        preset,
+        "-tune",
+        "hq",
+        "-rc",
+        "vbr",
+        "-cq",
+        str(cq),
+        "-b:v",
+        "0",
+    ]
+
+
+def _vse_videotoolbox_args(preset: str, cq: int) -> list[str]:
+    return [
+        "-c:v",
+        "h264_videotoolbox",
+        "-q:v",
+        str(_vse_videotoolbox_quality(cq)),
+    ]
+
+
+def _vse_vaapi_args(preset: str, cq: int) -> list[str]:
+    return [
+        "-vf",
+        "format=nv12,hwupload",
+        "-c:v",
+        "h264_vaapi",
+        "-qp",
+        str(cq),
+    ]
+
+
+def _vse_amf_args(preset: str, cq: int) -> list[str]:
+    return [
+        "-c:v",
+        "h264_amf",
+        "-rc",
+        "cqp",
+        "-qp_i",
+        str(cq),
+        "-qp_p",
+        str(cq),
+    ]
+
+
+def _vse_qsv_args(preset: str, cq: int) -> list[str]:
+    return ["-c:v", "h264_qsv", "-global_quality", str(cq)]
+
+
+def _vse_libx264_args(preset: str, cq: int) -> list[str]:
+    return [
+        "-c:v",
+        "libx264",
+        "-preset",
+        _X264_PRESETS.get(preset, "fast"),
+        "-crf",
+        str(cq),
+    ]
+
+
+@dataclass(frozen=True)
+class VseEncoderSpec:
+    name: str
+    hardware: bool
+    pre_input_args: tuple[str, ...]
+    build_args: Callable[[str, int], list[str]]
+    pixel_format: bool = True
+
+
+VSE_ENCODER_SPECS = {
+    "h264_nvenc": VseEncoderSpec("h264_nvenc", True, (), _vse_nvenc_args),
+    "h264_videotoolbox": VseEncoderSpec(
+        "h264_videotoolbox", True, (), _vse_videotoolbox_args
+    ),
+    "h264_vaapi": VseEncoderSpec(
+        "h264_vaapi",
+        True,
+        ("-vaapi_device", "/dev/dri/renderD128"),
+        _vse_vaapi_args,
+        pixel_format=False,
+    ),
+    "h264_amf": VseEncoderSpec("h264_amf", True, (), _vse_amf_args),
+    "h264_qsv": VseEncoderSpec("h264_qsv", True, (), _vse_qsv_args),
+    "libx264": VseEncoderSpec("libx264", False, (), _vse_libx264_args),
 }
 
 VSE_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".exr", ".tif", ".tiff", ".bmp", ".webp"}
@@ -861,9 +977,13 @@ def _vse_restore_active(saved) -> None:
         pass
 
 def _vse_font(raw: str):
-    token = str(raw or "malgun").strip().lower()
+    token = str(raw or "default").strip().lower()
     if token in VSE_FONT_TOKENS:
-        path = Path(VSE_FONT_TOKENS[token])
+        path = platform_compat.resolve_vse_font_path(token)
+        if path is None:
+            if token == "default":
+                return None
+            raise BridgeError("NOT_FOUND", f"System font for '{token}' was not found")
     else:
         path = validate_safe_path(raw)
     if path.suffix.lower() not in VSE_FONT_EXTS:
@@ -1647,9 +1767,13 @@ def _vse_subtitle_item(scene, se, item: dict, tx: _VseTransaction, index: int) -
         # TypeError and aborts an otherwise valid subtitle update.
         strip.frame_final_duration = int(duration)
     if "font" in item:
-        strip.font = _vse_font(item["font"])
+        font = _vse_font(item["font"])
+        if font is not None:
+            strip.font = font
     elif existing is None:
-        strip.font = _vse_font("malgun")
+        font = _vse_font("default")
+        if font is not None:
+            strip.font = font
     strip.text = text
     if "font_size" in item:
         strip.font_size = _finite_number(item["font_size"], "font_size", 8.0, 400.0)
@@ -1955,27 +2079,29 @@ def _vse_ffmpeg_tools() -> tuple[str, str | None]:
         ffprobe = None
     return ffmpeg, ffprobe
 
-def _vse_ffmpeg_has_nvenc(ffmpeg: str) -> tuple[bool, str]:
+def _vse_ffmpeg_has_encoder(ffmpeg: str, encoder: str) -> tuple[bool, str]:
     proc = subprocess.run(
         [ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=60
     )
     text = (proc.stdout or "") + (proc.stderr or "")
-    return ("h264_nvenc" in text and proc.returncode == 0), text
+    return (encoder in text and proc.returncode == 0), text
 
-def _vse_nvenc_preflight(ffmpeg: str) -> dict:
+
+def _vse_encoder_preflight(ffmpeg: str, encoder: str, preset: str, cq: int) -> dict:
+    spec = VSE_ENCODER_SPECS[encoder]
     cmd = [
         ffmpeg,
         "-hide_banner",
         "-loglevel",
         "error",
+        *spec.pre_input_args,
         "-f",
         "lavfi",
         "-i",
         "color=c=black:s=320x180:r=12",
         "-frames:v",
-        "2",
-        "-c:v",
-        "h264_nvenc",
+        "1",
+        *spec.build_args(preset, cq),
         "-f",
         "null",
         "-",
@@ -1983,6 +2109,7 @@ def _vse_nvenc_preflight(ffmpeg: str) -> dict:
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     return {
         "ok": proc.returncode == 0,
+        "encoder": encoder,
         "command": cmd,
         "stderr_tail": (proc.stderr or "")[-2000:],
     }
@@ -2012,65 +2139,43 @@ def _vse_rate_string(fps: float) -> str:
         return str(rate.numerator)
     return f"{rate.numerator}/{rate.denominator}"
 
-def _vse_encode(frames_dir: Path, wav: Path | None, mp4: Path, fps: float, frame_start: int, params: dict) -> dict:
+def _vse_build_encode_cmd(
+    ffmpeg: str,
+    frames_dir: Path,
+    wav: Path | None,
+    mp4: Path,
+    fps: float,
+    frame_start: int,
+    encoder: str,
+    preset: str,
+    cq: int,
+    rate,
+) -> list[str]:
     import wave
 
-    ffmpeg, ffprobe = _vse_ffmpeg_tools()
-    has_nvenc, encoders_text = _vse_ffmpeg_has_nvenc(ffmpeg)
-    if not has_nvenc:
-        raise BridgeError(
-            "UNSUPPORTED",
-            "This ffmpeg build has no h264_nvenc; refusing any CPU/Intel fallback",
-            {"encoders_tail": encoders_text[-3000:]},
-        )
-    preflight = _vse_nvenc_preflight(ffmpeg)
-    if not preflight["ok"]:
-        raise BridgeError(
-            "UNSUPPORTED",
-            "h264_nvenc is listed but the NVIDIA preflight encode failed; refusing CPU/Intel fallback",
-            preflight,
-        )
-    pattern = str(frames_dir / "frame_%04d.png")
-    rate = _vse_rate_fraction(fps)
+    spec = VSE_ENCODER_SPECS[encoder]
     cmd = [
         ffmpeg,
         "-y",
         "-hide_banner",
         "-loglevel",
         "info",
+        *spec.pre_input_args,
         "-framerate",
         _vse_rate_string(fps),
         "-start_number",
         str(int(frame_start)),
         "-i",
-        pattern,
+        str(frames_dir / "frame_%04d.png"),
     ]
     if wav is not None:
         cmd.extend(["-i", str(wav)])
-    cmd.extend(
-        [
-            "-c:v",
-            "h264_nvenc",
-            "-preset",
-            str(params.get("preset", "p5")),
-            "-tune",
-            "hq",
-            "-rc",
-            "vbr",
-            "-cq",
-            str(int(params.get("cq", 19))),
-            "-b:v",
-            "0",
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-        ]
-    )
+    cmd.extend(spec.build_args(preset, cq))
+    if spec.pixel_format:
+        cmd.extend(["-pix_fmt", "yuv420p"])
+    cmd.extend(["-movflags", "+faststart"])
     if wav is not None:
         cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000"])
-        # -shortest must only trim an audio track that really outlasts the video:
-        # with a shorter track it stops the encoder before the final video frame.
         frame_count = len(list(frames_dir.glob("frame_*.png")))
         video_seconds = float(frame_count / rate) if frame_count else 0.0
         try:
@@ -2081,26 +2186,97 @@ def _vse_encode(frames_dir: Path, wav: Path | None, mp4: Path, fps: float, frame
         if audio_seconds >= video_seconds - 1e-9:
             cmd.append("-shortest")
     cmd.append(str(mp4))
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
-    log = ((proc.stdout or "") + (proc.stderr or ""))
-    if proc.returncode != 0:
+    return cmd
+
+
+def _vse_encode(frames_dir: Path, wav: Path | None, mp4: Path, fps: float, frame_start: int, params: dict) -> dict:
+    ffmpeg, ffprobe = _vse_ffmpeg_tools()
+    requested = params.get("encoder", "auto")
+    if not isinstance(requested, str) or requested not in VSE_ENCODERS:
         raise BridgeError(
-            "EXECUTION_ERROR",
-            "h264_nvenc encode failed; no CPU/Intel fallback was attempted",
-            {"returncode": proc.returncode, "command": cmd, "log_tail": log[-4000:]},
+            "UNSUPPORTED",
+            f"Unsupported encoder '{requested}'; expected one of {', '.join(VSE_ENCODERS)}",
         )
+    explicit = requested != "auto"
+    candidates = [requested] if explicit else list(platform_compat.vse_encoder_probe_order())
+    preset = str(params.get("preset", "p5"))
+    cq = int(params.get("cq", 19))
+    rate = _vse_rate_fraction(fps)
+    attempts = []
+    encoders_text = ""
+    encode_failed = False
+    chosen = None
+    preflight = None
+    final_cmd = None
+    final_log = ""
+    for candidate in candidates:
+        listed, encoders_text = _vse_ffmpeg_has_encoder(ffmpeg, candidate)
+        if not listed:
+            attempts.append({"encoder": candidate, "stage": "listed", "ok": False})
+            if explicit:
+                raise BridgeError(
+                    "UNSUPPORTED",
+                    f"This ffmpeg build has no {candidate}; refusing to fall back to a different encoder",
+                    {"encoders_tail": encoders_text[-3000:], "encoder_attempts": attempts},
+                )
+            continue
+        pre = _vse_encoder_preflight(ffmpeg, candidate, preset, cq)
+        attempts.append({"encoder": candidate, "stage": "preflight", "ok": bool(pre["ok"])})
+        if not pre["ok"]:
+            if explicit:
+                raise BridgeError(
+                    "UNSUPPORTED",
+                    f"{candidate} is listed but the preflight encode failed; refusing to fall back to a different encoder",
+                    pre,
+                )
+            continue
+        cmd = _vse_build_encode_cmd(
+            ffmpeg, frames_dir, wav, mp4, fps, frame_start, candidate, preset, cq, rate
+        )
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
+        log = (proc.stdout or "") + (proc.stderr or "")
+        if proc.returncode == 0 and mp4.exists() and mp4.stat().st_size > 0:
+            chosen = candidate
+            preflight = pre
+            final_cmd = cmd
+            final_log = log
+            break
+        attempts[-1]["stage"] = "encode"
+        attempts[-1]["ok"] = False
+        encode_failed = True
+        if explicit:
+            raise BridgeError(
+                "EXECUTION_ERROR",
+                f"{candidate} encode failed; no fallback to a different encoder was attempted",
+                {"returncode": proc.returncode, "command": cmd, "log_tail": log[-4000:]},
+            )
+        try:
+            if mp4.exists():
+                mp4.unlink()
+        except OSError:
+            pass
+    if chosen is None:
+        details = {"encoders_tail": encoders_text[-3000:], "encoder_attempts": attempts}
+        if encode_failed:
+            raise BridgeError("EXECUTION_ERROR", "Every probed H.264 encoder failed during encode", details)
+        raise BridgeError("UNSUPPORTED", "No usable H.264 encoder was found", details)
     if not mp4.exists() or mp4.stat().st_size == 0:
         raise BridgeError("EXECUTION_ERROR", f"ffmpeg reported success but '{mp4}' is missing/empty")
     probe = _vse_ffprobe(ffprobe, mp4)
+    spec = VSE_ENCODER_SPECS[chosen]
     return {
         "ffmpeg": ffmpeg,
         "ffprobe_path": ffprobe,
-        "command": cmd,
-        "encoder_verified": "h264_nvenc" in log,
-        "log_tail": log[-4000:],
+        "command": final_cmd,
+        "encoder": chosen,
+        "hardware_accelerated": spec.hardware,
+        "requested_encoder": requested,
+        "encoder_verified": chosen in final_log,
+        "log_tail": final_log[-4000:],
         "mp4_size": int(mp4.stat().st_size),
         "ffprobe": probe,
-        "nvenc_preflight": preflight,
+        "preflight": preflight,
+        "encoder_attempts": attempts,
         "cpu_fallback": False,
         "intel_fallback": False,
     }
@@ -2467,11 +2643,14 @@ def _vse_render(scene, params: dict) -> dict:
         custom_mp4 = validate_safe_path(params["filepath"])
         if custom_mp4.suffix.lower() != ".mp4":
             raise BridgeError("INVALID_PARAMS", f"vse_edit render 'filepath' must end in .mp4 (got '{custom_mp4.suffix}')")
-    encoder = params["encoder"] if "encoder" in params else "h264_nvenc"
+    encoder = params["encoder"] if "encoder" in params else "auto"
     if not isinstance(encoder, str):
         raise BridgeError("INVALID_PARAMS", "'encoder' must be a string")
-    if encoder != "h264_nvenc":
-        raise BridgeError("UNSUPPORTED", "Only the NVIDIA h264_nvenc encoder is allowed")
+    if encoder not in VSE_ENCODERS:
+        raise BridgeError(
+            "UNSUPPORTED",
+            f"Unsupported encoder '{encoder}'; expected one of {', '.join(VSE_ENCODERS)}",
+        )
     if output_dir.exists() and not output_dir.is_dir():
         raise BridgeError(
             "CONFLICT",
@@ -2569,6 +2748,7 @@ def _vse_render(scene, params: dict) -> dict:
         if encode is not None:
             encode["path"] = str(final_mp4)
         probe = encode.get("ffprobe") if encode else None
+        actual_encoder = encode.get("encoder") if encode else None
         return {
             "scene": scene.name,
             "output_dir": str(output_dir),
@@ -2581,6 +2761,8 @@ def _vse_render(scene, params: dict) -> dict:
             "resolution": list(_vse_effective_res(scene)),
             "audio": audio_info,
             "mp4_path": str(final_mp4) if encode else None,
+            "encoder": actual_encoder,
+            "hardware_accelerated": bool(encode and encode.get("hardware_accelerated")),
             "encode": encode,
             "ffprobe": probe,
             "processing": {
@@ -2596,14 +2778,16 @@ def _vse_render(scene, params: dict) -> dict:
                     "gpu_used": False,
                 },
                 "final_encode": {
-                    "encoder": "h264_nvenc" if encode else None,
-                    "vendor": "NVIDIA" if encode else None,
+                    "encoder": actual_encoder,
+                    "hardware_accelerated": bool(encode and encode.get("hardware_accelerated")),
+                    "vendor": VSE_ENCODER_VENDORS.get(actual_encoder) if actual_encoder else None,
                     "cpu_fallback": False,
                     "intel_fallback": False,
                     "encoder_verified": bool(encode and encode.get("encoder_verified")),
                 },
                 "supplemental_3d_render": (
-                    "Rendered before import by render_capture with Cycles GPU (OPTIX/CUDA); "
+                    "Rendered before import by render_capture with Cycles GPU backends "
+                    "(OPTIX/CUDA/METAL/HIP/ONEAPI) or CPU fallback; "
                     "not part of the VSE CPU composite"
                 ),
             },

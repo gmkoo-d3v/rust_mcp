@@ -7,6 +7,7 @@ import bpy
 import mathutils
 
 from .errors import BridgeError
+from . import platform_compat
 from .security import sanitize_name, validate_safe_blend_path, validate_safe_path
 from .common import (
     _UUID_RE, _collection_contains_armature, _collection_world_aabb, _finite_number,
@@ -17,9 +18,10 @@ from .common import (
 
 def _configure_cycles_gpu() -> list[str]:
     sc = bpy.context.scene
+    backends = platform_compat.cycles_gpu_backends()
     try:
         prefs = bpy.context.preferences.addons["cycles"].preferences
-        for backend in ("OPTIX", "CUDA"):
+        for backend in backends:
             try:
                 prefs.compute_device_type = backend
                 prefs.get_devices()
@@ -31,7 +33,9 @@ def _configure_cycles_gpu() -> list[str]:
             except Exception:
                 continue
         sc.cycles.device = "CPU"
-        return ["Cycles GPU unavailable (OPTIX/CUDA not found); fell back to CPU"]
+        return [
+            f"Cycles GPU unavailable ({'/'.join(backends)} not found); fell back to CPU"
+        ]
     except Exception as exc:
         sc.cycles.device = "CPU"
         return [f"Cycles GPU probe failed ({exc}); fell back to CPU"]

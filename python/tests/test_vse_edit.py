@@ -364,9 +364,26 @@ class TestVseEdit(unittest.TestCase):
         self.assertEqual(int(self.scene().frame_start), 1)
         self.assertEqual(int(self.scene().frame_end), 12)
 
+        libx264 = self.call(
+            {
+                "action": "render",
+                "scene_name": self.scene_name,
+                "output_dir": str(self.tmp / "render2"),
+                "frame_start": 1,
+                "frame_end": 2,
+                "encoder": "libx264",
+                "audio": False,
+            }
+        )
+        self.assertEqual(libx264["encoder"], "libx264")
+        self.assertFalse(libx264["hardware_accelerated"])
+        self.assertEqual(libx264["encode"]["encoder"], "libx264")
+        self.assertEqual(libx264["processing"]["final_encode"]["encoder"], "libx264")
+        self.assertTrue(Path(libx264["mp4_path"]).is_file())
+
         with self.assertRaises(bmb.BridgeError) as ctx:
             self.call(
-                {"action": "render", "scene_name": self.scene_name, "output_dir": str(self.tmp / "render2"), "frame_start": 1, "frame_end": 2, "encoder": "libx264"}
+                {"action": "render", "scene_name": self.scene_name, "output_dir": str(self.tmp / "render3"), "frame_start": 1, "frame_end": 2, "encoder": "bogus_codec"}
             )
         self.assertEqual(ctx.exception.code, "UNSUPPORTED")
 

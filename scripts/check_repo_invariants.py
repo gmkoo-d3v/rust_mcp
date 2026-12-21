@@ -123,8 +123,11 @@ def check_no_bare_except(repo: Path) -> list[str]:
 
 def check_no_hardcoded_user_paths(repo: Path) -> list[str]:
     errors: list[str] = []
-    pattern = re.compile(r"[A-Za-z]:[/\\]Users[/\\][^/\\\"'\s]+", re.IGNORECASE)
-    allow_examples = ("alice",)
+    pattern = re.compile(
+        r"(?:[A-Za-z]:[/\\]Users[/\\][^/\\:\"'\s]+|/(?:Users|home)/[^/\\:\"'\s]+)",
+        re.IGNORECASE,
+    )
+    allow_examples = frozenset({"alice", "bob", "yourname", "<user>"})
     targets: list[Path] = []
     for rel in ("src", "python/bridge", "python/blender_mcp_bridge.py", "scripts"):
         p = repo / rel
@@ -141,7 +144,8 @@ def check_no_hardcoded_user_paths(repo: Path) -> list[str]:
         for lineno, line in enumerate(text.splitlines(), 1):
             for m in pattern.finditer(line):
                 hit = m.group(0)
-                if any(f"\\{ex}" in hit.lower() or f"/{ex}" in hit.lower() for ex in allow_examples):
+                user_tail = re.split(r"[/\\]", hit)[-1].lower()
+                if user_tail in allow_examples:
                     continue
                 rel = path.relative_to(repo)
                 errors.append(

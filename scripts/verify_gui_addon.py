@@ -109,16 +109,18 @@ print("GUI_ADDON_SMOKE_OK")
 
 def default_appdata_base() -> Path:
     if sys.platform == "win32":
-        return Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+        appdata = (os.environ.get("APPDATA") or "").strip()
+        return Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
     if sys.platform == "darwin":
         return Path.home()
-    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    config_home = (os.environ.get("XDG_CONFIG_HOME") or "").strip()
+    return Path(config_home) if config_home else Path.home() / ".config"
 
 
 def resolve_target(appdata: Path | None = None) -> Path:
     if appdata is not None:
         return platform_compat.default_addon_target(base=appdata)
-    if os.environ.get("BLENDER_USER_SCRIPTS"):
+    if (os.environ.get("BLENDER_USER_SCRIPTS") or "").strip():
         return platform_compat.default_addon_target()
     return platform_compat.default_addon_target(base=default_appdata_base())
 
@@ -229,7 +231,10 @@ def main() -> int:
     parser.add_argument("--install", action="store_true", help="copy addon into --appdata (default APPDATA)")
     parser.add_argument("--appdata", default="", help="override APPDATA for install / smoke")
     parser.add_argument("--headless-smoke", action="store_true", help="run Blender background smoke check")
-    parser.add_argument("--blender", default=os.environ.get("BLENDER_EXECUTABLE", str(DEFAULT_BLENDER)))
+    parser.add_argument(
+        "--blender",
+        default=(os.environ.get("BLENDER_EXECUTABLE") or "").strip() or str(DEFAULT_BLENDER),
+    )
     args = parser.parse_args()
 
     errors = check_source()

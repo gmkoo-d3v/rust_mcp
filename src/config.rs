@@ -160,38 +160,44 @@ impl Config {
     where
         F: Fn(&str) -> Option<String>,
     {
-        let blender_executable = lookup("BLENDER_EXECUTABLE")
-            .filter(|s| !s.trim().is_empty())
+        let env_value = |key: &str| {
+            lookup(key).and_then(|s| {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            })
+        };
+
+        let blender_executable = env_value("BLENDER_EXECUTABLE")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 let path_env = lookup("PATH");
                 platform::default_blender_executable_for(
                     HostOs::current(),
                     path_env.as_deref(),
+                    |k| lookup(k),
                     |p| p.exists(),
                 )
             });
 
-        let blender_launcher = lookup("BLENDER_LAUNCHER")
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from);
+        let blender_launcher = env_value("BLENDER_LAUNCHER").map(PathBuf::from);
 
-        let host = lookup("BLENDER_HOST")
-            .filter(|s| !s.trim().is_empty())
+        let host = env_value("BLENDER_HOST")
             .unwrap_or_else(|| DEFAULT_BLENDER_HOST.to_string());
 
-        let port = lookup("BLENDER_PORT")
-            .and_then(|s| s.trim().parse::<u16>().ok())
+        let port = env_value("BLENDER_PORT")
+            .and_then(|s| s.parse::<u16>().ok())
             .unwrap_or(DEFAULT_BLENDER_PORT);
 
-        let bridge_script = lookup("BLENDER_BRIDGE_SCRIPT")
-            .filter(|s| !s.trim().is_empty())
+        let bridge_script = env_value("BLENDER_BRIDGE_SCRIPT")
             .map(PathBuf::from)
             .unwrap_or_else(default_bridge_script_path);
 
-        let auto_launch = match lookup("BLENDER_AUTO_LAUNCH")
+        let auto_launch = match env_value("BLENDER_AUTO_LAUNCH")
             .unwrap_or_else(|| "headless".to_string())
-            .trim()
             .to_ascii_lowercase()
             .as_str()
         {
@@ -200,14 +206,13 @@ impl Config {
             _ => AutoLaunchMode::Headless,
         };
 
-        let factory_startup = lookup("BLENDER_FACTORY_STARTUP")
-            .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        let factory_startup = env_value("BLENDER_FACTORY_STARTUP")
+            .map(|s| matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false);
 
-        let token_override = lookup("BLENDER_MCP_TOKEN").filter(|s| !s.trim().is_empty());
+        let token_override = env_value("BLENDER_MCP_TOKEN");
 
-        let instance_file = lookup("BLENDER_MCP_INSTANCE_FILE")
-            .filter(|s| !s.trim().is_empty())
+        let instance_file = env_value("BLENDER_MCP_INSTANCE_FILE")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 platform::default_instance_file_for(
@@ -219,7 +224,7 @@ impl Config {
 
         let default_render_dir = std::env::temp_dir().join("blender_mcp_renders");
 
-        let allowed_roots = match lookup("BLENDER_MCP_ROOTS").filter(|s| !s.trim().is_empty()) {
+        let allowed_roots = match env_value("BLENDER_MCP_ROOTS") {
             Some(raw) => platform::split_roots_env(HostOs::current(), &raw),
             None => {
                 let mut roots = Vec::new();
@@ -231,12 +236,12 @@ impl Config {
             }
         };
 
-        let allow_exec_bpy = lookup("BLENDER_ALLOW_EXEC_BPY")
-            .map(|s| !matches!(s.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+        let allow_exec_bpy = env_value("BLENDER_ALLOW_EXEC_BPY")
+            .map(|s| !matches!(s.to_ascii_lowercase().as_str(), "0" | "false" | "no"))
             .unwrap_or(true);
 
-        let startup_timeout_ms = lookup("BLENDER_STARTUP_TIMEOUT_MS")
-            .and_then(|s| s.trim().parse::<u64>().ok())
+        let startup_timeout_ms = env_value("BLENDER_STARTUP_TIMEOUT_MS")
+            .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(DEFAULT_STARTUP_TIMEOUT_MS)
             .clamp(MIN_STARTUP_TIMEOUT_MS, MAX_STARTUP_TIMEOUT_MS);
 
@@ -1232,9 +1237,9 @@ pub(crate) mod tests {
             "mcp_cfg_default_output_root_{}",
             std::process::id()
         ));
-        let fonts = base.join("Windows").join("Fonts");
+        let fonts = PathBuf::from("/usr/share/fonts");
         let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&fonts).unwrap();
+        std::fs::create_dir_all(&base).unwrap();
 
         let mut cfg = Config::from_lookup(|_| None);
         cfg.default_render_dir = std::env::temp_dir().join(format!(

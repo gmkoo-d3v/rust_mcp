@@ -15,7 +15,7 @@ Every standing rule in this repository is backed by an automated enforcer. Do no
 | Unvalidated tool schema properties / string `"false"` booleans | Negative schema fuzzer | `cargo test --test schema_negative_fuzz` |
 | Token exfiltration on `connect`, unvalidated `postprocess.rs` paths, GUI `cleanup_on_exit` isolation | Rust unit tests (`session`, `postprocess`) | `cargo test --lib` |
 | GUI addon single-package load, masked 10-char token, zero `missing 'bl_info'` warnings | Headless GUI addon smoke | `python scripts/verify_gui_addon.py --headless-smoke` |
-| Guard regressions that tests fail to catch | 149-mutant mutation suite (100% kill target) | `python scripts/mutation_test.py` |
+| Guard regressions that tests fail to catch | 150-mutant mutation suite (100% kill target) | `python scripts/mutation_test.py` |
 | Full sequential release-quality gate | Unified hammer suite | `python scripts/run_hammer_suite.py --jobs 4` |
 
 ## Local Verification Skills

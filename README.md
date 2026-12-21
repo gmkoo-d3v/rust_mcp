@@ -76,6 +76,7 @@ The server reads all settings from environment variables.
 | `BLENDER_MCP_TOKEN` | unset | Optional static shared token. When unset, the bridge generates a 256-bit random token and writes it to `instance.json`. |
 | `BLENDER_MCP_INSTANCE_FILE` | Platform cache path listed below | Atomic session metadata file (`port`, `token`, `pid`, `started`). |
 | `BLENDER_MCP_ROOTS` | `<cwd>` and `<temp>/blender_mcp_renders` | Allowed directories for all file reads and writes. |
+| `BLENDER_MCP_VAAPI_DEVICE` | first `/dev/dri/renderD*` (else `/dev/dri/renderD128`) | VAAPI render node override for `h264_vaapi` encodes. |
 | `BLENDER_ALLOW_EXEC_BPY` | `true` | Set to `false`, `0`, or `no` to disable the `execute_bpy` tool. |
 | `BLENDER_STARTUP_TIMEOUT_MS` | `45000` | Startup wait timeout in milliseconds, clamped to `5000..=300000`. |
 
@@ -85,7 +86,7 @@ Default `BLENDER_MCP_INSTANCE_FILE` paths:
 - macOS: `~/Library/Caches/rust-blender-mcp/instance.json`
 - Linux: `$XDG_STATE_HOME/rust-blender-mcp/instance.json`, then `~/.local/state/rust-blender-mcp/instance.json`, then `$XDG_RUNTIME_DIR/rust-blender-mcp/instance.json`, then `<temp>/rust-blender-mcp/instance.json`
 
-`BLENDER_MCP_ROOTS` uses `;` as the delimiter on Windows. On macOS and Linux it accepts both `:` and `;` and joins roots with `:`. Rust and Python use the same rules.
+`BLENDER_MCP_ROOTS` uses `;` as the delimiter on Windows and `:` on macOS and Linux. On POSIX systems a `;` inside a root path is preserved as part of that path, never treated as a delimiter. Rust and Python use the same rules.
 
 ## MCP tools
 
@@ -124,7 +125,7 @@ The server publishes 15 flat-schema tools. Unknown parameters and invalid types 
 ## Security and safety boundaries
 
 - **Loopback transport and token auth.** The bridge binds to `127.0.0.1` and verifies a 256-bit token with constant-time comparison (`hmac.compare_digest`). The GUI sidebar displays only the first 10 characters followed by `...`.
-- **Filesystem sandbox.** Both Rust (`src/config.rs`, `src/platform.rs`) and Python (`python/bridge/security.py`, `python/bridge/platform_compat.py`) restrict file access to `BLENDER_MCP_ROOTS` roots. They reject `..` traversal, trailing dot or space smuggling, dangling symlinks and Windows reparse points, alternate data streams, Windows reserved DOS device names, Python script extensions (`.py`, `.pyc`, `.pyo`, `.pyw`, `.pth`), and Blender `startup`, `addons`, and `config` paths. Blender config blocking covers `Blender Foundation` paths, macOS `Application Support/Blender` paths, Linux `.config/blender` paths, and `blender/<major>.<minor>/config` paths. Windows and macOS compare root prefixes case-insensitively. Linux compares root prefixes case-sensitively and keeps extension, restricted directory, and protected filename checks case-insensitive.
+- **Filesystem sandbox.** Both Rust (`src/config.rs`, `src/platform.rs`) and Python (`python/bridge/security.py`, `python/bridge/platform_compat.py`) restrict file access to `BLENDER_MCP_ROOTS` roots. They reject `..` traversal, trailing dot or space smuggling, dangling symlinks and Windows reparse points, alternate data streams, Windows reserved DOS device names, Python script extensions (`.py`, `.pyc`, `.pyo`, `.pyw`, `.pth`), and Blender `startup`, `addons`, and `config` paths. Blender config blocking covers `Blender Foundation` paths, macOS `Application Support/Blender` paths, Linux `.config/blender` paths, and `blender/<major>.<minor>/config` paths. Windows compares root prefixes case-insensitively after trimming trailing dots and spaces; macOS and Linux compare root prefixes case-sensitively without trimming. Extension, restricted directory, and protected filename checks stay case-insensitive on all platforms.
 - **Safe defaults.** `scene_manage` `open_file` defaults to `use_scripts=false`. `scene_manage` `new_scene` uses `read_homefile(..., load_ui=False, use_factory_startup=True)` so GUI addons remain loaded. Raster outputs enforce `.png` extensions and a `16,777,216` pixel cap (`4096x4096`).
 - **Cancellation and desync isolation.** `src/dispatch.rs` binds `notifications/cancelled` strictly to the owning in-flight request, and `src/bridge.rs` latches `BUSY_DESYNC` on synchronous timeouts while keeping probe commands (`status`, `job_status`, `job_cancel`, `job_force_release`, `shutdown`) reachable.
 
@@ -157,7 +158,7 @@ python scripts/verify_gui_addon.py --headless-smoke
 # All Blender Python regression suites in parallel
 python python/tests/run_all.py --jobs 4
 
-# Mutation testing suite (149 mutants)
+# Mutation testing suite (150 mutants)
 python scripts/mutation_test.py
 
 # Unified release gate

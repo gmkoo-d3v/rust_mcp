@@ -249,6 +249,8 @@ class _BufferedSocketLines:
             self.buf.extend(chunk)
 
 def _posix_parent_alive(parent_pid: int, direct_parent: bool, getppid=None, kill=None) -> bool:
+    if parent_pid <= 0:
+        return False
     getppid = getppid or os.getppid
     kill = kill or os.kill
     if direct_parent and getppid() != parent_pid:

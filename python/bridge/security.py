@@ -11,7 +11,7 @@ from .errors import BridgeError
 
 
 def default_instance_file() -> Path:
-    override = os.environ.get("BLENDER_MCP_INSTANCE_FILE")
+    override = (os.environ.get("BLENDER_MCP_INSTANCE_FILE") or "").strip()
     if override:
         return Path(override)
     return platform_compat.default_instance_file()
@@ -61,12 +61,15 @@ def _trim_trailing_dot_space(text: str) -> str:
 
 def _is_windows_reserved_device_name(component: str) -> bool:
     trimmed = _trim_trailing_dot_space(component)
-    stem = trimmed.split(".", 1)[0].upper()
+    stem = platform_compat.ascii_upper(trimmed.split(".", 1)[0])
     return stem in _WINDOWS_RESERVED_DEVICES
 
 
 def _lower_parts(path: Path) -> tuple[str, ...]:
-    return tuple(_trim_trailing_dot_space(str(p).replace("\\", "/")).lower() for p in path.parts)
+    return tuple(
+        platform_compat.ascii_lower(_trim_trailing_dot_space(str(p).replace("\\", "/")))
+        for p in path.parts
+    )
 
 
 def _root_prefix_parts(path: Path) -> tuple[str, ...]:
@@ -114,7 +117,7 @@ def validate_safe_path(raw_path: str, allow_addon: bool = False) -> Path:
             raise BridgeError("INVALID_PARAMS", f"Resolved path components must not end with '.' or space: {raw_path}")
     if not allow_addon:
         trimmed_name = _trim_trailing_dot_space(resolved.name)
-        ext = Path(trimmed_name).suffix.lower()
+        ext = platform_compat.ascii_lower(Path(trimmed_name).suffix)
         if ext in (".py", ".pyc", ".pyo", ".pyw", ".pth"):
             raise BridgeError("INVALID_PARAMS", f"Python script paths are forbidden: {raw_path}")
         parts = _lower_parts(resolved)
@@ -146,9 +149,9 @@ def sanitize_name(raw: str) -> str:
 def validate_safe_blend_path(raw_path: str, for_write: bool = False) -> Path:
     resolved = validate_safe_path(raw_path)
     trimmed_name = _trim_trailing_dot_space(resolved.name)
-    if Path(trimmed_name).suffix.lower() != ".blend":
+    if platform_compat.ascii_lower(Path(trimmed_name).suffix) != ".blend":
         raise BridgeError("INVALID_PARAMS", f"Only '.blend' files are allowed: {raw_path}")
-    if trimmed_name.lower() in ("startup.blend", "userpref.blend"):
+    if platform_compat.ascii_lower(trimmed_name) in ("startup.blend", "userpref.blend"):
         raise BridgeError("UNAUTHORIZED", f"Blender startup/preferences file is forbidden: {resolved.name}")
     parts = _lower_parts(resolved)
     if platform_compat.is_blender_config_dir(parts):

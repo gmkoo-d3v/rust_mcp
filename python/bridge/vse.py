@@ -997,7 +997,7 @@ def _vse_restore_active(saved) -> None:
         pass
 
 def _vse_font(raw: str):
-    token = str(raw or "default").strip().lower()
+    token = platform_compat.ascii_lower(str(raw or "").strip() or "default")
     if token in VSE_FONT_TOKENS:
         path = platform_compat.resolve_vse_font_path(token)
         if path is None:
@@ -1006,7 +1006,7 @@ def _vse_font(raw: str):
             raise BridgeError("NOT_FOUND", f"System font for '{token}' was not found")
     else:
         path = validate_safe_path(raw)
-    if path.suffix.lower() not in VSE_FONT_EXTS:
+    if platform_compat.ascii_lower(path.suffix) not in VSE_FONT_EXTS:
         raise BridgeError("INVALID_PARAMS", f"Unsupported font extension: {path.suffix}")
     if not path.exists():
         raise BridgeError("NOT_FOUND", f"Font file does not exist: {path}")
@@ -1476,7 +1476,7 @@ def _vse_add_media_item(scene, se, item: dict, tx: _VseTransaction, index: int) 
     path = validate_safe_path(raw)
     if not path.exists():
         raise BridgeError("NOT_FOUND", f"Media file does not exist: {path}")
-    ext = path.suffix.lower()
+    ext = platform_compat.ascii_lower(path.suffix)
     if ext in VSE_IMAGE_EXTS:
         kind = "image_sequence"
     elif ext in VSE_MOVIE_EXTS:
@@ -1601,8 +1601,8 @@ def _vse_sound_channels(sound) -> int:
             "SURROUND61": 7,
             "SURROUND71": 8,
         }
-        if raw.upper() in mapping:
-            return mapping[raw.upper()]
+        if platform_compat.ascii_upper(raw) in mapping:
+            return mapping[platform_compat.ascii_upper(raw)]
     try:
         return int(round(float(aud.Sound.file(str(sound.filepath)).specs[1])))
     except Exception:
@@ -1613,7 +1613,7 @@ def _vse_add_audio_item(scene, se, item: dict, tx: _VseTransaction, index: int) 
     path = validate_safe_path(item.get("filepath"))
     if not path.exists():
         raise BridgeError("NOT_FOUND", f"Audio file does not exist: {path}")
-    if path.suffix.lower() not in VSE_SOUND_EXTS:
+    if platform_compat.ascii_lower(path.suffix) not in VSE_SOUND_EXTS:
         raise BridgeError("INVALID_PARAMS", f"Unsupported audio extension: {path.suffix}")
     name = _vse_validate_strip_name(str(item.get("name") or f"Audio_{index:02d}"), "name")
     existing = se.strips.get(name)
@@ -2232,10 +2232,11 @@ def _vse_encoder_verified(
             return any(
                 isinstance(stream, dict)
                 and stream.get("codec_type") == "video"
-                and str(stream.get("codec_name", "")).lower() == "h264"
+                and platform_compat.ascii_lower(str(stream.get("codec_name", "")))
+                == "h264"
                 for stream in streams
             )
-    log_lower = final_log.lower()
+    log_lower = platform_compat.ascii_lower(final_log)
     return "h264" in log_lower and chosen in final_log
 
 
@@ -2700,7 +2701,7 @@ def _vse_render(scene, params: dict) -> dict:
         if not want_encode:
             raise BridgeError("INVALID_PARAMS", "vse_edit render 'filepath' requires encode=true")
         custom_mp4 = validate_safe_path(params["filepath"])
-        if custom_mp4.suffix.lower() != ".mp4":
+        if platform_compat.ascii_lower(custom_mp4.suffix) != ".mp4":
             raise BridgeError("INVALID_PARAMS", f"vse_edit render 'filepath' must end in .mp4 (got '{custom_mp4.suffix}')")
     encoder = params["encoder"] if "encoder" in params else "auto"
     if not isinstance(encoder, str):

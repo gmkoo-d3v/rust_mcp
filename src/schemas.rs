@@ -5767,9 +5767,9 @@ mod tests {
     #[test]
     fn test_wave4_default_output_paths_confined_to_configured_roots() {
         let root = root_dir().join("wave4_default_output_roots");
-        let fonts = root.join("Windows").join("Fonts");
+        let fonts = PathBuf::from("/usr/share/fonts");
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&fonts).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
         let mut cfg = Config::from_lookup(|_| None);
         cfg.allowed_roots = vec![fonts.clone(), root.clone()];
 

@@ -26,7 +26,14 @@ impl HostOs {
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {
-    value.filter(|s| !s.trim().is_empty())
+    value.and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
 }
 
 fn find_in_path<F>(
@@ -97,15 +104,17 @@ where
     }
 }
 
-pub fn default_blender_executable_for<F>(
+pub fn default_blender_executable_for<F, L>(
     os: HostOs,
     path_env: Option<&str>,
+    lookup: L,
     exists: F,
 ) -> PathBuf
 where
     F: Fn(&Path) -> bool,
+    L: Fn(&str) -> Option<String>,
 {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = non_empty(lookup("HOME")).map(PathBuf::from);
     default_blender_executable_for_home(os, path_env, home.as_deref(), exists)
 }
 
@@ -180,12 +189,11 @@ pub fn resolve_addon_target_for(os: HostOs, base: &Path) -> PathBuf {
 }
 
 pub fn split_roots_env(os: HostOs, raw: &str) -> Vec<PathBuf> {
-    let parts: Vec<&str> = match os {
-        HostOs::Windows => raw.split(';').collect(),
-        HostOs::MacOs | HostOs::Linux => raw.split([':', ';']).collect(),
+    let delimiter = match os {
+        HostOs::Windows => ';',
+        HostOs::MacOs | HostOs::Linux => ':',
     };
-    parts
-        .into_iter()
+    raw.split(delimiter)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
@@ -245,14 +253,34 @@ pub fn is_blender_config_dir(lower_comps: &[String]) -> bool {
         .any(|w| w[0] == "blender" && is_version_component(&w[1]) && w[2] == "config")
 }
 
+fn has_component_prefix(components: &[&str], prefix: &[&str]) -> bool {
+    components.len() >= prefix.len() && &components[..prefix.len()] == prefix
+}
+
 pub fn is_system_font_dir(path: &Path) -> bool {
     let normalized = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-    let trimmed = normalized.trim_end_matches('/');
-    trimmed.contains("/windows/fonts")
-        || trimmed.starts_with("/system/library/fonts")
-        || trimmed.starts_with("/library/fonts")
-        || trimmed.starts_with("/usr/share/fonts")
-        || trimmed.starts_with("/usr/local/share/fonts")
+    let components: Vec<&str> = normalized
+        .split('/')
+        .filter(|component| !component.is_empty())
+        .collect();
+    let components = match components.as_slice() {
+        ["?", rest @ ..] => rest,
+        _ => &components[..],
+    };
+    if has_component_prefix(components, &["system", "library", "fonts"])
+        || has_component_prefix(components, &["library", "fonts"])
+        || has_component_prefix(components, &["usr", "share", "fonts"])
+        || has_component_prefix(components, &["usr", "local", "share", "fonts"])
+        || has_component_prefix(components, &["windows", "fonts"])
+    {
+        return true;
+    }
+    let is_drive_prefix = components.first().is_some_and(|component| {
+        component.len() == 2
+            && component.ends_with(':')
+            && component.as_bytes()[0].is_ascii_alphabetic()
+    });
+    is_drive_prefix && has_component_prefix(&components[1..], &["windows", "fonts"])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -548,17 +576,23 @@ mod tests {
         let posix = split_roots_env(HostOs::Linux, "/work:/out;/legacy");
         assert_eq!(
             posix,
-            vec![
-                PathBuf::from("/work"),
-                PathBuf::from("/out"),
-                PathBuf::from("/legacy")
-            ]
+            vec![PathBuf::from("/work"), PathBuf::from("/out;/legacy")]
         );
-        assert_eq!(join_roots_env(HostOs::Linux, &posix), "/work:/out:/legacy");
+        assert_eq!(
+            join_roots_env(HostOs::Linux, &posix),
+            "/work:/out;/legacy"
+        );
         assert_eq!(
             split_roots_env(HostOs::MacOs, "/Users/alice:/opt/blender"),
             vec![
                 PathBuf::from("/Users/alice"),
+                PathBuf::from("/opt/blender")
+            ]
+        );
+        assert_eq!(
+            split_roots_env(HostOs::MacOs, "/Users/alice/My;Projects:/opt/blender"),
+            vec![
+                PathBuf::from("/Users/alice/My;Projects"),
                 PathBuf::from("/opt/blender")
             ]
         );
@@ -641,6 +675,7 @@ mod tests {
         for font_dir in [
             r"C:\Windows\Fonts",
             r"C:\Windows\Fonts\malgun.ttf",
+            r"\\?\C:\Windows\Fonts",
             "/System/Library/Fonts",
             "/System/Library/Fonts/Supplemental",
             "/Library/Fonts",
@@ -649,9 +684,43 @@ mod tests {
         ] {
             assert!(is_system_font_dir(Path::new(font_dir)), "{font_dir}");
         }
-        for dir in ["/tmp/renders", "/home/alice/fonts", r"C:\Users\alice\Fonts"] {
+        for dir in [
+            "/tmp/renders",
+            "/home/alice/fonts",
+            r"C:\Users\alice\Fonts",
+            "/usr/share/fonts_project",
+            r"C:\Windows\Fonts_Backup",
+            "/Library/FontsBackup",
+            "/System/Library/FontsOld",
+        ] {
             assert!(!is_system_font_dir(Path::new(dir)), "{dir}");
         }
+    }
+
+    #[test]
+    fn test_non_empty_trims_whitespace() {
+        assert_eq!(non_empty(Some("  /x  ".to_string())), Some("/x".to_string()));
+        assert_eq!(non_empty(Some("   ".to_string())), None);
+        assert_eq!(non_empty(None), None);
+    }
+
+    #[test]
+    fn test_default_blender_executable_for_uses_lookup_home() {
+        let user_app = Path::new("/Users/alice/Applications/Blender.app/Contents/MacOS/Blender");
+        let found = default_blender_executable_for(
+            HostOs::MacOs,
+            None,
+            |key| (key == "HOME").then(|| "  /Users/alice  ".to_string()),
+            |p| p == user_app,
+        );
+        assert_eq!(found, user_app);
+        let fallback = default_blender_executable_for(
+            HostOs::MacOs,
+            None,
+            |_| None,
+            |p| p == user_app,
+        );
+        assert_eq!(fallback, PathBuf::from(DEFAULT_MACOS_BLENDER_EXECUTABLE));
     }
 
     #[test]

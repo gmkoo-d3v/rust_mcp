@@ -182,7 +182,14 @@ class TestPlatformPolicies(unittest.TestCase):
             len(platform_compat._split_roots_env_for("windows", r"C:\work:C:\out")), 1
         )
         posix = platform_compat._split_roots_env_for("linux", "/work:/out;/legacy")
-        self.assertEqual([p.as_posix() for p in posix], ["/work", "/out", "/legacy"])
+        self.assertEqual([p.as_posix() for p in posix], ["/work", "/out;/legacy"])
+        macos = platform_compat._split_roots_env_for(
+            "macos", "/Users/alice/My;Projects:/opt/blender"
+        )
+        self.assertEqual(
+            [p.as_posix() for p in macos],
+            ["/Users/alice/My;Projects", "/opt/blender"],
+        )
         self.assertEqual(
             [p.as_posix() for p in platform_compat._split_roots_env_for("macos", "/Users/a:/Users/b")],
             ["/Users/a", "/Users/b"],
@@ -191,6 +198,37 @@ class TestPlatformPolicies(unittest.TestCase):
             platform_compat._join_roots_env_for("linux", [Path("/work"), Path("/out")]),
             "/work:/out",
         )
+
+    def test_env_values_are_trimmed_consistently(self):
+        self.assertEqual(
+            platform_compat._default_addon_target_for(
+                "linux", {"BLENDER_USER_SCRIPTS": "  /custom/scripts  "}.get
+            ).as_posix(),
+            "/custom/scripts/addons/blender_mcp_bridge/__init__.py",
+        )
+        self.assertEqual(
+            platform_compat._default_addon_target_for(
+                "linux", {"BLENDER_USER_SCRIPTS": "   ", "HOME": " /home/alice "}.get
+            ).as_posix(),
+            "/home/alice/.config/blender/5.2/scripts/addons/blender_mcp_bridge/__init__.py",
+        )
+        win_fonts = platform_compat._vse_system_font_candidates_for("windows", "  DEFAULT  ")
+        self.assertTrue(win_fonts[0].as_posix().endswith("C:/Windows/Fonts/malgun.ttf"))
+        linux_fonts = platform_compat._vse_system_font_candidates_for(
+            "linux", "sans", "  /home/alice  "
+        )
+        self.assertIn(
+            "/home/alice/.local/share/fonts/DejaVuSans.ttf",
+            [p.as_posix() for p in linux_fonts],
+        )
+        mac_fonts = platform_compat._vse_system_font_candidates_for("macos", "default", "   ")
+        self.assertEqual(
+            len(mac_fonts), len(platform_compat._MACOS_FONT_PATHS["default"])
+        )
+
+    def test_ascii_case_helpers_match_rust(self):
+        self.assertEqual(platform_compat.ascii_lower("ÄBC"), "Äbc")
+        self.assertEqual(platform_compat.ascii_upper("äbc"), "äBC")
 
     def test_is_blender_config_dir_blocks_all_platforms(self):
         blocked = [
@@ -441,6 +479,20 @@ class TestPosixParentWatchdog(unittest.TestCase):
             transport.HardenedTCPServer.allow_reuse_address,
             sys.platform != "win32",
         )
+
+    def test_non_positive_parent_pid_is_not_alive(self):
+        calls = []
+
+        def kill(pid, sig):
+            calls.append((pid, sig))
+
+        self.assertFalse(
+            transport._posix_parent_alive(0, False, getppid=lambda: 0, kill=kill)
+        )
+        self.assertFalse(
+            transport._posix_parent_alive(-5, True, getppid=lambda: -5, kill=kill)
+        )
+        self.assertEqual(calls, [])
 
     def test_reparented_child_is_dead_without_kill_probe(self):
         calls = []

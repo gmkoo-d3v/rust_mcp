@@ -1481,8 +1481,14 @@ MUTANTS = [
     {
         "id": "rust_platform_roots_split_windows",
         "file": "src/platform.rs",
-        "find": "HostOs::Windows => raw.split(';').collect(),",
-        "replace": "HostOs::Windows => raw.split([';', ':']).collect(),",
+        "find": """    let delimiter = match os {
+        HostOs::Windows => ';',
+        HostOs::MacOs | HostOs::Linux => ':',
+    };""",
+        "replace": """    let delimiter = match os {
+        HostOs::Windows => ':',
+        HostOs::MacOs | HostOs::Linux => ':',
+    };""",
         "runner": {"kind": "rust", "test": "test_split_and_join_roots_env_platform_delimiters"},
         "description": "Windows BLENDER_MCP_ROOTS splits only on ';'",
     },
@@ -1513,10 +1519,10 @@ MUTANTS = [
     {
         "id": "py_platform_roots_split_posix",
         "file": "python/bridge/platform_compat.py",
-        "find": '    parts = raw.replace(";", ":").split(":")',
-        "replace": '    parts = raw.split(":")',
+        "find": '    return [_posix_path(part.strip()) for part in raw.split(":") if part.strip()]',
+        "replace": '    return [_posix_path(part.strip()) for part in raw.replace(";", ":").split(":") if part.strip()]',
         "runner": {"kind": "python", "probe": "platform_policies"},
-        "description": "Python POSIX BLENDER_MCP_ROOTS accepts ':' and legacy ';'",
+        "description": "Python POSIX BLENDER_MCP_ROOTS splits only on ':' and preserves ';' in paths",
     },
     {
         "id": "py_transport_posix_watchdog_reparent",
@@ -3976,7 +3982,16 @@ def probe_platform_policies():
     assert [p.as_posix() for p in win] == ["C:/work", "C:/out"], win
     assert len(pc._split_roots_env_for("windows", r"C:\work:C:\out")) == 1
     posix = pc._split_roots_env_for("linux", "/work:/out;/legacy")
-    assert [p.as_posix() for p in posix] == ["/work", "/out", "/legacy"], posix
+    assert [p.as_posix() for p in posix] == ["/work", "/out;/legacy"], posix
+    macos = pc._split_roots_env_for("macos", "/Users/alice/My;Projects:/opt/blender")
+    assert [p.as_posix() for p in macos] == ["/Users/alice/My;Projects", "/opt/blender"], macos
+    assert pc.ascii_lower("ÄBC") == "Äbc"
+    assert pc.ascii_upper("äbc") == "äBC"
+    assert (
+        pc._vse_system_font_candidates_for("windows", "  DEFAULT  ")[0]
+        .as_posix()
+        .endswith("C:/Windows/Fonts/malgun.ttf")
+    )
     assert (
         pc._default_instance_file_for("linux", {"HOME": "/home/alice"}.get, "/tmp/fallback").as_posix()
         == "/home/alice/.local/state/rust-blender-mcp/instance.json"

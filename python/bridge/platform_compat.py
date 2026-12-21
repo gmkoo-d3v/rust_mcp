@@ -208,10 +208,27 @@ def _os_name_for(platform: str) -> str:
     return "linux"
 
 
+_ASCII_LOWER_TABLE = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"
+)
+_ASCII_UPPER_TABLE = str.maketrans(
+    "abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+)
+
+
+def ascii_lower(text: str) -> str:
+    return str(text).translate(_ASCII_LOWER_TABLE)
+
+
+def ascii_upper(text: str) -> str:
+    return str(text).translate(_ASCII_UPPER_TABLE)
+
+
 def _non_empty(value: str | None) -> str | None:
-    if value is None or not str(value).strip():
+    if value is None:
         return None
-    return str(value)
+    trimmed = str(value).strip()
+    return trimmed or None
 
 
 def _windows_path(*parts: str) -> Path:
@@ -243,6 +260,7 @@ def _find_in_path(os_name: str, path_env: str | None, file_name: str, exists) ->
 
 
 def _default_blender_executable_for(os_name: str, path_env: str | None, home: str | None, exists) -> Path:
+    home = _non_empty(home)
     if os_name == "windows":
         default = _windows_path(DEFAULT_WINDOWS_BLENDER_EXECUTABLE)
         if exists(default):
@@ -270,8 +288,8 @@ def _default_blender_executable_for(os_name: str, path_env: str | None, home: st
 def default_blender_executable() -> Path:
     return _default_blender_executable_for(
         current_os(),
-        os.environ.get("PATH"),
-        os.environ.get("HOME"),
+        _non_empty(os.environ.get("PATH")),
+        _non_empty(os.environ.get("HOME")),
         lambda p: p.exists(),
     )
 
@@ -305,8 +323,7 @@ def default_instance_file() -> Path:
 def _split_roots_env_for(os_name: str, raw: str) -> list[Path]:
     if os_name == "windows":
         return [_windows_path(part.strip()) for part in raw.split(";") if part.strip()]
-    parts = raw.replace(";", ":").split(":")
-    return [_posix_path(part.strip()) for part in parts if part.strip()]
+    return [_posix_path(part.strip()) for part in raw.split(":") if part.strip()]
 
 
 def split_roots_env(raw: str) -> list[Path]:
@@ -423,7 +440,8 @@ def vse_encoder_probe_order() -> tuple[str, ...]:
 
 
 def _vse_system_font_candidates_for(os_name: str, token: str, home: str | None = None) -> list[Path]:
-    token = (token or "default").strip().lower()
+    token = ascii_lower(_non_empty(token) or "default")
+    home = _non_empty(home)
     if os_name == "windows":
         fonts = PureWindowsPath("C:/Windows/Fonts")
         return [
@@ -463,7 +481,7 @@ def fc_match_font(token: str) -> Path | None:
     fc_match = shutil.which("fc-match")
     if not fc_match:
         return None
-    family = _FC_MATCH_FAMILIES.get((token or "default").strip().lower())
+    family = _FC_MATCH_FAMILIES.get(ascii_lower(_non_empty(token) or "default"))
     if family is None:
         return None
     try:
@@ -481,7 +499,7 @@ def fc_match_font(token: str) -> Path | None:
     if not lines:
         return None
     candidate = Path(lines[0])
-    if candidate.is_file() and candidate.suffix.lower() in _FC_MATCH_FONT_EXTS:
+    if candidate.is_file() and ascii_lower(candidate.suffix) in _FC_MATCH_FONT_EXTS:
         return candidate
     return None
 

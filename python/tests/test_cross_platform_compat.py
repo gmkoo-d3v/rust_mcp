@@ -341,14 +341,53 @@ class TestSecurityCrossPlatform(unittest.TestCase):
             self.assertEqual(ctx.exception.code, "UNAUTHORIZED", parts)
 
     def test_linux_root_prefix_comparison_is_case_sensitive(self):
-        with mock.patch.object(security.sys, "platform", "linux"):
-            upper = security._root_prefix_parts(Path("/allowed/Dir/file.png"))
-            lower = security._root_prefix_parts(Path("/allowed/dir/file.png"))
-            self.assertNotEqual(upper, lower)
+        for platform_name in ("linux", "darwin"):
+            with mock.patch.object(security.sys, "platform", platform_name):
+                upper = security._root_prefix_parts(Path("/allowed/Dir/file.png"))
+                lower = security._root_prefix_parts(Path("/allowed/dir/file.png"))
+                self.assertNotEqual(upper, lower, platform_name)
+                dotted = security._root_prefix_parts(Path("/tmp/work/allowed./file.png"))
+                plain = security._root_prefix_parts(Path("/tmp/work/allowed/file.png"))
+                self.assertNotEqual(dotted, plain, platform_name)
+                spaced = security._root_prefix_parts(Path("/tmp/work/allowed /file.png"))
+                self.assertNotEqual(spaced, plain, platform_name)
         with mock.patch.object(security.sys, "platform", "win32"):
             upper = security._root_prefix_parts(Path("/allowed/Dir/file.png"))
             lower = security._root_prefix_parts(Path("/allowed/dir/file.png"))
             self.assertEqual(upper, lower)
+            dotted = security._root_prefix_parts(Path("/tmp/work/allowed./file.png"))
+            plain = security._root_prefix_parts(Path("/tmp/work/allowed/file.png"))
+            self.assertEqual(dotted, plain)
+            spaced = security._root_prefix_parts(Path("/tmp/work/allowed /file.png"))
+            self.assertEqual(spaced, plain)
+
+    def test_macos_case_differing_sibling_cannot_escape_root(self):
+        root = self.tmp / "Allowed"
+        target = self.tmp / "allowed" / "x.png"
+        with mock.patch.object(security.sys, "platform", "darwin"), \
+             mock.patch.object(security, "configured_roots", return_value=[root]):
+            with self.assertRaises(bmb.BridgeError) as ctx:
+                security.validate_safe_path(str(target))
+        self.assertEqual(ctx.exception.code, "UNAUTHORIZED")
+
+    def test_windows_rejects_resolved_trailing_dot_component(self):
+        raw = str(self.tmp / "link" / "x.png")
+        resolved = str(self.tmp / "allowed." / "x.png")
+        with mock.patch.object(security.sys, "platform", "win32"), \
+             mock.patch.object(security, "configured_roots", return_value=[self.tmp]), \
+             mock.patch.object(security.os.path, "realpath", return_value=resolved), \
+             mock.patch.object(security.os.path, "abspath", side_effect=lambda p: p):
+            with self.assertRaises(bmb.BridgeError) as ctx:
+                security.validate_safe_path(raw)
+        self.assertEqual(ctx.exception.code, "INVALID_PARAMS")
+
+    def test_windows_trailing_dot_input_component_still_rejected(self):
+        target = str(self.tmp) + os.sep + "allowed." + os.sep + "x.png"
+        with mock.patch.object(security.sys, "platform", "win32"), \
+             mock.patch.object(security, "configured_roots", return_value=[self.tmp]):
+            with self.assertRaises(bmb.BridgeError) as ctx:
+                security.validate_safe_path(target)
+        self.assertEqual(ctx.exception.code, "INVALID_PARAMS")
 
 
 class TestPosixParentWatchdog(unittest.TestCase):

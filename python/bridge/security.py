@@ -70,9 +70,9 @@ def _lower_parts(path: Path) -> tuple[str, ...]:
 
 
 def _root_prefix_parts(path: Path) -> tuple[str, ...]:
-    if sys.platform.startswith("linux"):
-        return tuple(str(p) for p in path.parts)
-    return _lower_parts(path)
+    if sys.platform == "win32":
+        return _lower_parts(path)
+    return tuple(str(p) for p in path.parts)
 
 def validate_safe_path(raw_path: str, allow_addon: bool = False) -> Path:
     if not raw_path or not isinstance(raw_path, str):
@@ -110,6 +110,8 @@ def validate_safe_path(raw_path: str, allow_addon: bool = False) -> Path:
     for part in resolved_check_parts:
         if _is_windows_reserved_device_name(part):
             raise BridgeError("INVALID_PARAMS", f"Resolved path must not contain Windows reserved device name '{part}': {raw_path}")
+        if sys.platform == "win32" and (part.endswith(".") or part.endswith(" ")):
+            raise BridgeError("INVALID_PARAMS", f"Resolved path components must not end with '.' or space: {raw_path}")
     if not allow_addon:
         trimmed_name = _trim_trailing_dot_space(resolved.name)
         ext = Path(trimmed_name).suffix.lower()

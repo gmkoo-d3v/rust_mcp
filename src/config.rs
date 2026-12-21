@@ -574,8 +574,15 @@ fn lower_components(path: &Path) -> Vec<String> {
     path_components(path, true)
 }
 
+fn root_prefix_components_for(os: HostOs, path: &Path) -> Vec<String> {
+    match os {
+        HostOs::Windows => path_components(path, true),
+        HostOs::MacOs | HostOs::Linux => path_components(path, false),
+    }
+}
+
 fn root_prefix_components(path: &Path) -> Vec<String> {
-    path_components(path, !cfg!(target_os = "linux"))
+    root_prefix_components_for(HostOs::current(), path)
 }
 
 /// Rejects control characters (incl. NUL, which C-level path APIs treat as a
@@ -836,6 +843,37 @@ pub fn validate_blend_path(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn test_root_prefix_policy_is_case_sensitive_and_untrimmed_on_posix() {
+        for os in [HostOs::Linux, HostOs::MacOs] {
+            let upper =
+                root_prefix_components_for(os, Path::new("/Volumes/Dev/Allowed/file.png"));
+            let lower =
+                root_prefix_components_for(os, Path::new("/Volumes/Dev/allowed/file.png"));
+            assert_ne!(upper, lower, "{os:?}");
+            let dotted =
+                root_prefix_components_for(os, Path::new("/tmp/work/allowed./file.png"));
+            let plain = root_prefix_components_for(os, Path::new("/tmp/work/allowed/file.png"));
+            assert_ne!(dotted, plain, "{os:?}");
+            let spaced =
+                root_prefix_components_for(os, Path::new("/tmp/work/allowed /file.png"));
+            assert_ne!(spaced, plain, "{os:?}");
+        }
+        let win_upper =
+            root_prefix_components_for(HostOs::Windows, Path::new("/Work/Allowed/file.png"));
+        let win_lower =
+            root_prefix_components_for(HostOs::Windows, Path::new("/work/allowed/file.png"));
+        assert_eq!(win_upper, win_lower);
+        let win_dotted =
+            root_prefix_components_for(HostOs::Windows, Path::new("/Work/allowed./file.png"));
+        let win_plain =
+            root_prefix_components_for(HostOs::Windows, Path::new("/Work/allowed/file.png"));
+        assert_eq!(win_dotted, win_plain);
+        let win_spaced =
+            root_prefix_components_for(HostOs::Windows, Path::new("/Work/allowed /file.png"));
+        assert_eq!(win_spaced, win_plain);
+    }
 
     #[test]
     fn test_normalize_lexical_components_resolves_dot_and_parent_segments() {

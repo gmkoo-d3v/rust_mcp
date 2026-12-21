@@ -94,8 +94,18 @@ MUTANTS = [
     {
         "id": "rust_config_path_traversal",
         "file": "src/config.rs",
-        "find": "            Component::ParentDir => {",
-        "replace": "            Component::CurDir => {",
+        "find": """            Component::ParentDir => {
+                return Err(McpError::new(
+                    ErrorCode::InvalidParams,
+                    format!("Path traversal '..' is forbidden: {}", path.display()),
+                ));
+            }""",
+        "replace": """            Component::CurDir => {
+                return Err(McpError::new(
+                    ErrorCode::InvalidParams,
+                    format!("Path traversal '..' is forbidden: {}", path.display()),
+                ));
+            }""",
         "runner": {"kind": "rust", "test": "test_path_allowlist_blocks_traversal_py_and_addons"},
         "description": "path traversal '..' rejection",
     },
@@ -340,8 +350,9 @@ MUTANTS = [
         "file": "src/config.rs",
         "find": "                if text.ends_with('.') || text.ends_with(' ') {",
         "replace": "                if false && (text.ends_with('.') || text.ends_with(' ')) {",
+        "count": 2,
         "runner": {"kind": "rust", "test": "test_wave4_trailing_dot_and_space_path_components_rejected"},
-        "description": "Windows trailing dot/space path component rejection",
+        "description": "Windows trailing dot/space path component rejection (input and resolved paths)",
     },
     {
         "id": "rust_config_lexical_parentdir_normalize",

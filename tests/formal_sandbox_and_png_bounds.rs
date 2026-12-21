@@ -481,6 +481,61 @@ fn formal_openpose_extreme_joint_coords_never_panic_or_hang() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn formal_real_dangling_relative_symlink_parent_traversal_escape_blocked() {
+    use std::os::unix::fs::symlink;
+
+    let base = unique_temp_dir("unix_dangling_symlink");
+    let root = base.join("allowed_root");
+    let outside = base.join("outside_target");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+
+    let link = root.join("escape_link");
+    symlink(Path::new("nonexistent/../../outside_target"), &link)
+        .expect("create dangling relative symlink");
+    assert!(!link.exists(), "symlink must be dangling");
+
+    let roots = vec![root.clone()];
+    for access in [PathAccess::Read, PathAccess::Write] {
+        let res = validate_path(&link.join("pwn.png"), &roots, access);
+        assert!(
+            res.is_err(),
+            "DANGLING SYMLINK ESCAPE in validate_path({access:?}): {res:?}"
+        );
+        assert_eq!(res.unwrap_err().code, ErrorCode::Unauthorized);
+
+        let bres = validate_blend_path(&link.join("pwn.blend"), &roots, access);
+        assert!(
+            bres.is_err(),
+            "DANGLING SYMLINK ESCAPE in validate_blend_path({access:?}): {bres:?}"
+        );
+        assert_eq!(bres.unwrap_err().code, ErrorCode::Unauthorized);
+    }
+    assert!(
+        !outside.join("pwn.png").exists(),
+        "dangling symlink write must not touch outside target"
+    );
+
+    // A symlink to a trailing-dot sibling directory is a distinct directory on POSIX.
+    let dotted = base.join("allowed_root.");
+    fs::create_dir_all(&dotted).unwrap();
+    let dot_link = root.join("dot_link");
+    symlink(Path::new("../allowed_root."), &dot_link).expect("create trailing-dot symlink");
+    let dot_res = validate_path(&dot_link.join("pwn.png"), &roots, PathAccess::Write);
+    assert!(
+        dot_res.is_err(),
+        "TRAILING DOT SYMLINK ESCAPE: {dot_res:?}"
+    );
+    assert_eq!(dot_res.unwrap_err().code, ErrorCode::Unauthorized);
+
+    let _ = fs::remove_dir_all(&base);
+    eprintln!(
+        "formal_real_dangling_relative_symlink_parent_traversal_escape_blocked: PASS (outside + blend + trailing dot)"
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn formal_real_ntfs_dangling_junction_escape_blocked() {

@@ -394,6 +394,60 @@ fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
+fn normalize_lexical_components(path: &Path) -> Result<PathBuf, McpError> {
+    let mut prefix: Option<std::ffi::OsString> = None;
+    let mut has_root = false;
+    let mut stack: Vec<std::ffi::OsString> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => {
+                if prefix.is_some() || has_root || !stack.is_empty() {
+                    return Err(McpError::new(
+                        ErrorCode::InvalidParams,
+                        format!("Invalid path prefix position: {}", path.display()),
+                    ));
+                }
+                prefix = Some(p.as_os_str().to_os_string());
+            }
+            Component::RootDir => {
+                if has_root || !stack.is_empty() {
+                    return Err(McpError::new(
+                        ErrorCode::InvalidParams,
+                        format!("Invalid path root position: {}", path.display()),
+                    ));
+                }
+                has_root = true;
+            }
+            Component::CurDir => {}
+            Component::Normal(name) => stack.push(name.to_os_string()),
+            Component::ParentDir => {
+                let absolute = has_root || prefix.is_some();
+                match stack.last() {
+                    Some(last) if !absolute && last == ".." => {
+                        stack.push(std::ffi::OsString::from(".."))
+                    }
+                    Some(_) => {
+                        stack.pop();
+                    }
+                    None if !absolute => stack.push(std::ffi::OsString::from("..")),
+                    None => {}
+                }
+            }
+        }
+    }
+    let mut out = PathBuf::new();
+    if let Some(prefix) = prefix {
+        out.push(prefix);
+    }
+    if has_root {
+        out.push(std::path::MAIN_SEPARATOR.to_string());
+    }
+    for part in stack {
+        out.push(part);
+    }
+    Ok(out)
+}
+
 fn canonicalize_preserving_nonexistent(path: &Path) -> Result<PathBuf, McpError> {
     canonicalize_preserving_nonexistent_depth(path, 0)
 }
@@ -441,6 +495,7 @@ fn canonicalize_preserving_nonexistent_depth(path: &Path, depth: usize) -> Resul
                 for seg in tail.into_iter().rev() {
                     redirected.push(seg);
                 }
+                let redirected = normalize_lexical_components(&redirected)?;
                 return canonicalize_preserving_nonexistent_depth(&redirected, depth + 1);
             }
         }
@@ -471,7 +526,7 @@ fn canonicalize_preserving_nonexistent_depth(path: &Path, depth: usize) -> Resul
     for seg in tail.into_iter().rev() {
         base.push(seg);
     }
-    Ok(base)
+    normalize_lexical_components(&base)
 }
 
 fn trim_trailing_dot_space(s: &str) -> &str {
@@ -479,28 +534,40 @@ fn trim_trailing_dot_space(s: &str) -> &str {
 }
 
 fn path_components(path: &Path, lowercase: bool) -> Vec<String> {
-    path.components()
-        .filter_map(|c| match c {
+    let mut out: Vec<String> = Vec::new();
+    let mut base_len = 0usize;
+    for c in path.components() {
+        match c {
             Component::Prefix(p) => {
                 let raw = p.as_os_str().to_string_lossy();
-                Some(if lowercase {
+                out.push(if lowercase {
                     raw.to_ascii_lowercase()
                 } else {
                     raw.into_owned()
-                })
+                });
+                base_len = out.len();
             }
-            Component::RootDir => Some("/".to_string()),
+            Component::RootDir => {
+                out.push("/".to_string());
+                base_len = out.len();
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if out.len() > base_len {
+                    out.pop();
+                }
+            }
             Component::Normal(s) => {
                 let raw = s.to_string_lossy();
-                Some(if lowercase {
+                out.push(if lowercase {
                     trim_trailing_dot_space(&raw).to_ascii_lowercase()
                 } else {
                     raw.into_owned()
-                })
+                });
             }
-            Component::CurDir | Component::ParentDir => None,
-        })
-        .collect()
+        }
+    }
+    out
 }
 
 fn lower_components(path: &Path) -> Vec<String> {
@@ -608,18 +675,37 @@ pub fn validate_path(
     let resolved = canonicalize_preserving_nonexistent(&abs)?;
 
     for comp in resolved.components() {
-        if let Component::Normal(name) = comp {
-            let text = name.to_string_lossy();
-            if is_windows_reserved_device_name(&text) {
+        match comp {
+            Component::ParentDir => {
                 return Err(McpError::new(
                     ErrorCode::InvalidParams,
-                    format!(
-                        "Resolved path must not contain Windows reserved device name '{}': {}",
-                        text,
-                        resolved.display()
-                    ),
+                    format!("Resolved path must not contain '..': {}", resolved.display()),
                 ));
             }
+            Component::Normal(name) => {
+                let text = name.to_string_lossy();
+                if is_windows_reserved_device_name(&text) {
+                    return Err(McpError::new(
+                        ErrorCode::InvalidParams,
+                        format!(
+                            "Resolved path must not contain Windows reserved device name '{}': {}",
+                            text,
+                            resolved.display()
+                        ),
+                    ));
+                }
+                #[cfg(windows)]
+                if text.ends_with('.') || text.ends_with(' ') {
+                    return Err(McpError::new(
+                        ErrorCode::InvalidParams,
+                        format!(
+                            "Resolved path components must not end with '.' or space: {}",
+                            resolved.display()
+                        ),
+                    ));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -750,6 +836,58 @@ pub fn validate_blend_path(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn test_normalize_lexical_components_resolves_dot_and_parent_segments() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "/tmp/root/nonexistent/../../outside/pwn.png",
+                "/tmp/outside/pwn.png",
+            ),
+            ("/tmp/root/./a/../b.png", "/tmp/root/b.png"),
+            ("/tmp/root/../../..", "/"),
+            ("nonexistent/../../outside", "../outside"),
+            ("./a/./b", "a/b"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                normalize_lexical_components(Path::new(input)).unwrap(),
+                PathBuf::from(expected),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_canonicalize_preserving_nonexistent_normalizes_parent_segments() {
+        let base = std::env::temp_dir().join(format!(
+            "mcp_cfg_norm_parent_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let input = base
+            .join("nonexistent")
+            .join("..")
+            .join("..")
+            .join("outside")
+            .join("pwn.png");
+        let resolved = canonicalize_preserving_nonexistent(&input).unwrap();
+        assert!(
+            !resolved
+                .components()
+                .any(|c| matches!(c, Component::ParentDir)),
+            "resolved path must not contain '..': {:?}",
+            resolved
+        );
+        let expected = strip_verbatim_prefix(std::fs::canonicalize(&base).unwrap())
+            .parent()
+            .unwrap()
+            .join("outside")
+            .join("pwn.png");
+        assert_eq!(resolved, expected);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn test_path_allowlist_blocks_traversal_py_and_addons() {

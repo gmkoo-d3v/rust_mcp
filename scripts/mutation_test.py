@@ -344,6 +344,16 @@ MUTANTS = [
         "description": "Windows trailing dot/space path component rejection",
     },
     {
+        "id": "rust_config_lexical_parentdir_normalize",
+        "file": "src/config.rs",
+        "find": """                    Some(_) => {
+                        stack.pop();
+                    }""",
+        "replace": """                    Some(_) => {}""",
+        "runner": {"kind": "rust", "test": "test_normalize_lexical_components_resolves_dot_and_parent_segments"},
+        "description": "dangling relative symlink lexical '..' normalization pops preceding components",
+    },
+    {
         "id": "rust_mcp_invalid_request_code",
         "file": "src/mcp.rs",
         "find": """        return ControlAction::Respond(JsonRpcResponse::rpc_error(

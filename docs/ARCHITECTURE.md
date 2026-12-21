@@ -29,11 +29,13 @@
 
 ## 4. 세션과 GUI 애드온
 
-- `instance.json`은 `%LOCALAPPDATA%\rust-blender-mcp\instance.json`(또는 `BLENDER_MCP_INSTANCE_FILE`)에 원자적으로 기록된다. MCP 서버는 먼저 기존 인스턴스를 재사용하고, 없을 때만 `BLENDER_AUTO_LAUNCH` 모드에 따라 Blender를 띄운다.
+- 호스트 정책은 `src/platform.rs`와 `python/bridge/platform_compat.py`에 모여 있다. 실행 파일 탐색, 인스턴스 경로, 애드온 경로, 루트 구분자, Blender 설정 디렉터리 차단, 시스템 폰트 경로가 두 파일에서 1:1로 맞춰진다.
+- `instance.json`은 플랫폼별 경로에 원자적으로 기록된다. Windows는 `%LOCALAPPDATA%\rust-blender-mcp\instance.json`, macOS는 `~/Library/Caches/rust-blender-mcp/instance.json`, Linux는 `$XDG_STATE_HOME` 다음 `~/.local/state` 다음 `$XDG_RUNTIME_DIR` 다음 임시 디렉터리를 쓴다. `BLENDER_MCP_INSTANCE_FILE`이 이 경로를 덮어쓴다. MCP 서버는 먼저 기존 인스턴스를 재사용하고, 없을 때만 `BLENDER_AUTO_LAUNCH` 모드에 따라 Blender를 띄운다.
+- `BLENDER_MCP_ROOTS`는 Windows에서 `;`로만 나눈다. macOS와 Linux는 `:`와 `;`를 모두 구분자로 받고 `:`로 합친다. Linux에서는 허용 루트 접두 비교를 대소문자 구분으로 하고, 확장자·제한 디렉터리·보호 파일명 검사는 대소문자를 구분하지 않는다.
 - headless 시작 대기 시간은 `BLENDER_STARTUP_TIMEOUT_MS`(기본 45000ms, 5000..=300000ms로 클램프)로 조정한다. 자식 Blender가 조기 종료하면 대기 시간과 무관하게 즉시 실패한다.
 - GUI 애드온은 `View3D > Sidebar > MCP Bridge` 패널에서 브리지를 시작/정지한다. 패널의 토큰은 앞 10자만 표시한다.
 - `scene_manage new_scene`은 `read_homefile(use_empty=..., load_ui=False, use_factory_startup=True)`를 사용한다. `read_factory_settings`를 쓰면 GUI에서 애드온이 비활성화되어 브리지가 죽는다.
-- 애드온 설치(`blender_session install_addon`)는 `%APPDATA%\Blender Foundation\Blender\5.2\scripts\addons\blender_mcp_bridge\__init__.py`와 내부 `bridge\*.py` 단일 패키지로 복사한다. 활성화는 Blender 사용자 설정에 남는다.
+- 애드온 설치(`blender_session install_addon`)는 `scripts/addons/blender_mcp_bridge/__init__.py`와 내부 `bridge/*.py` 단일 패키지로 복사한다. 기본 루트는 Windows `%APPDATA%\Blender Foundation\Blender`, macOS `~/Library/Application Support/Blender`, Linux `${XDG_CONFIG_HOME:-~/.config}/blender`다. `BLENDER_USER_SCRIPTS`가 설정되면 `<BLENDER_USER_SCRIPTS>/addons/blender_mcp_bridge/__init__.py`를 쓴다. 활성화는 Blender 사용자 설정에 남는다.
 - `scene_manage open_file`은 기본적으로 `use_scripts=False`로 파일을 연다. 스크립트 자동 실행을 켜지 않는다.
 
 ## 5. 잡 생명주기
@@ -53,6 +55,9 @@
 - `_KeyInsertLog.rollback()`은 `originals`에 저장한 최초 트랜잭션 이전 키 상태를 다시 적용한다. 같은 호출에서 생성된 키는 원본이 없으므로 삭제된 상태로 남는다.
 - 레거시(메타데이터 없는) 페이드는 `trim`이 span을 바꾸기 전에 `_vse_promote_legacy_fade`로 관리 메타데이터로 승격한다. 그래야 `timeline_start` 이동과 함께 키가 따라간다.
 - VSE는 `setup`이 `_vse_edit_scene`으로 표시한 씬만 수정한다. `allow_foreign_scene`은 명시적 탈출구다.
+- VSE `render`의 기본 `encoder`는 `auto`다. macOS는 `h264_videotoolbox`, `libx264` 순서로, Windows는 `h264_nvenc`, `h264_amf`, `h264_qsv`, `libx264` 순서로, Linux는 `h264_nvenc`, `h264_vaapi`, `h264_qsv`, `libx264` 순서로 후보를 시험한다. 각 후보는 ffmpeg `-encoders` 확인과 1프레임 preflight 인코딩을 통과해야 선택된다. 명시적 encoder는 다른 encoder로 대체하지 않으며 사용할 수 없거나 preflight가 실패하면 `UNSUPPORTED`를 반환한다. 렌더 결과는 실제 `encoder`와 `hardware_accelerated`를 보고한다.
+- VSE 자막 폰트 토큰은 `default`, `sans`, `serif`, `mono`, `noto`, `apple_gothic`, `malgun`, `malgunbd`, `gulim`, `batang`, `dotum`이다. Windows의 `default`와 `malgun`은 `C:\Windows\Fonts\malgun.ttf`를 먼저 찾는다. macOS는 `AppleSDGothicNeo.ttc`, `AppleGothic.ttf`, `Helvetica.ttc`, `SFNS.ttf`를 시험한다. Linux는 `/usr/share/fonts`와 `/usr/local/share/fonts` 아래의 Noto CJK, Nanum, DejaVu, Liberation 경로를 시험한 뒤 `fc-match`를 사용한다. `default`나 생략된 폰트에 시스템 폰트가 없으면 Blender 내장 폰트를 쓴다.
+- Cycles 렌더의 GPU backend는 macOS에서 `METAL`, Windows와 Linux에서 `OPTIX`, `CUDA`, `HIP`, `ONEAPI` 순서로 시험한다. GPU 장치가 없으면 CPU로 폴백하고 경고를 남긴다.
 
 ## 7. 재질과 텍스처
 
@@ -77,9 +82,10 @@
 ## 8.5 브리지 모듈 구조
 
 - `python/blender_mcp_bridge.py`는 애드온 메타데이터·GUI 패널·`register`/`unregister`·CLI만 두고, 나머지 공개 심볼은 `python/bridge/` 모듈에서 재수출한다.
-- `bridge/transport.py`가 TCP 서버, hello 인증, 요청 pump, 잡 수명주기와 dispatch를 담당한다.
+- `bridge/platform_compat.py`는 OS별 실행 파일, 인스턴스 경로, 애드온 경로, 루트 구분자, Blender 설정 디렉터리 차단, Cycles backend, VSE 폰트와 encoder 순서를 제공한다. `bpy`에 의존하지 않으므로 검증 스크립트에서도 import한다.
+- `bridge/transport.py`가 TCP 서버, hello 인증, 요청 pump, 잡 수명주기와 dispatch를 담당한다. Windows 부모 감시는 `kernel32` `OpenProcess`/`WaitForSingleObject`를 쓰고, macOS와 Linux는 초기 `os.getppid()`와 `os.kill(pid, 0)`으로 부모 종료를 판별한다.
 - `bridge/common.py`는 회전·변환·검증·키프레임 로그·`SceneStateSnapshot` 같은 공용 헬퍼를, `bridge/scene.py`·`objects.py`·`materials.py`·`rig.py`·`camera.py`·`render.py`·`vse.py`는 도구별 핸들러를 담당한다.
-- 모듈 간 의존은 `common`/`security` → 도구 모듈 → `transport` → 애드온 진입점 방향으로 유지한다. `render`는 `rig`와 `camera`의 헬퍼를 import할 수 있지만 역방향은 금지한다.
+- 모듈 간 의존은 `platform_compat`/`common`/`security` → 도구 모듈 → `transport` → 애드온 진입점 방향으로 유지한다. `render`는 `rig`와 `camera`의 헬퍼를 import할 수 있지만 역방향은 금지한다.
 
 ## 9. 테스트와 검증
 
@@ -88,6 +94,7 @@
 - `tests/integration_audit_e2e.rs`의 C03 테스트는 첫 브리지 호출로 headless Blender를 띄워 요청을 in-flight로 붙잡고 취소한다. 고정 sleep으로 짧은 요청 창을 노리지 않는다.
 - `tests/cancel_ownership_model.rs`는 실제 `RequestTracker`의 모든 인터리빙을 전수 검사한다.
 - Python 스위트는 `python/tests/run_all.py --jobs 4`로 병렬 실행할 수 있다. 각 스위트는 자기 임시 폴더와 인스턴스 파일을 쓰고, 실패 시 종료 코드가 0이 아니게 나온다.
+- `python/tests/test_cross_platform_compat.py`는 Windows, macOS, Linux 정책을 호스트와 무관하게 단위 테스트한다. Rust 쪽 정책은 `src/platform.rs`의 단위 테스트와 `tests/formal_sandbox_and_png_bounds.rs`가 검증한다.
 - pstack verify 스킬(`.pi/skills/verify`)은 공개 MCP stdio로 headless Blender를 구동해 기능별 시나리오 증거를 남긴다. GUI 패널 검증은 `features/gui-addon.md` 절차를 따른다.
 
 ## 10. 성능 특성과 한계
@@ -96,4 +103,4 @@
 - `render_capture sequence`는 `pump()`당 한 프레임을 진행한다. 실제 EEVEE 프레임 렌더 비용이 지배적이므로 pump 주기를 더 줄여도 렌더 속도는 렌더러 비용에 수렴한다.
 - Blender EEVEE 첫 프레임은 셰이더 컴파일로 느리다. 작은 검증 렌더는 samples 1~2, 작은 해상도를 쓴다.
 - 테스트 시간은 17개 Blender 프로세스 시작 비용과 렌더 테스트가 지배한다. 병렬 실행은 로컬 CPU/GPU 자원을 더 쓰는 대신 전체 시간을 줄인다.
-- 알려진 한계: GUI 애드온 패널 자동 검증은 Orca computer-use가 필요하고, VSE 인코딩은 NVIDIA `h264_nvenc`만 지원한다. macOS/Linux와 다른 Blender 버전은 검증되지 않았다.
+- 알려진 한계: GUI 애드온 패널 자동 검증은 Windows WinRT OCR과 Orca computer-use가 필요하다. macOS와 Linux 정책은 단위 테스트와 교차 컴파일로 검증했고, 실제 Blender 실행 검증은 Windows 11과 Blender 5.2 LTS에서 수행했다. VSE `auto` 인코딩은 플랫폼 하드웨어 encoder를 시험한 뒤 `libx264`로 폴백한다.

@@ -41,8 +41,8 @@ Direct dependencies declared in `Cargo.toml`: `serde`, `serde_json`, `base64`, `
 The project drives tools that are installed separately and are not distributed in this repository:
 
 - Blender 5.2 LTS (GPL-3.0-or-later) — executable launched by the MCP server.
-- FFmpeg (LGPL/GPL depending on build) — invoked by the VSE `h264_nvenc` encode path and verification scripts; installed separately, not bundled.
-- NVIDIA NVENC runtime — used for VSE `h264_nvenc` encoding when available.
+- FFmpeg (LGPL/GPL depending on build) — invoked by the VSE H.264 encode paths (`h264_nvenc`, `h264_videotoolbox`, `h264_vaapi`, `h264_amf`, `h264_qsv`, `libx264`) and verification scripts; installed separately, not bundled.
+- Platform media runtimes — NVIDIA NVENC, Apple VideoToolbox, VA-API, AMD AMF, and Intel Quick Sync are used through FFmpeg when available for VSE H.264 encoding. None are bundled.
 
 ## Third-party code used by separate demo projects
 

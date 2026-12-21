@@ -27,6 +27,11 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+PYTHON_DIR = REPO_ROOT / "python"
+if str(PYTHON_DIR) not in sys.path:
+    sys.path.insert(0, str(PYTHON_DIR))
+from bridge import platform_compat  # noqa: E402
+
 STRUCTURE_CHECK = Path(
     os.environ.get(
         "REFACTOR_VERIFY_SCRIPT",
@@ -199,7 +204,10 @@ def main() -> int:
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--skip-mutation", action="store_true")
     parser.add_argument("--release", action="store_true", help="also run cargo test --release --no-fail-fast")
-    parser.add_argument("--blender", default="")
+    parser.add_argument(
+        "--blender",
+        default=os.environ.get("BLENDER_EXECUTABLE", str(platform_compat.default_blender_executable())),
+    )
     parser.add_argument("--repo", default=str(REPO_ROOT))
     args = parser.parse_args()
 

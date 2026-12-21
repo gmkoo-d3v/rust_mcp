@@ -12,8 +12,14 @@ import sys
 import time
 from pathlib import Path
 
-DEFAULT_BLENDER = Path(r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
 HERE = Path(__file__).resolve().parent
+PYTHON_DIR = HERE.parent
+if str(PYTHON_DIR) not in sys.path:
+    sys.path.insert(0, str(PYTHON_DIR))
+
+from bridge import platform_compat  # noqa: E402
+
+DEFAULT_BLENDER = platform_compat.default_blender_executable()
 
 
 def run_suite(blender: Path, suite: Path) -> tuple[Path, float, int, str]:

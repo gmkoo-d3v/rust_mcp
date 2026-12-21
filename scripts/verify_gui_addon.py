@@ -17,13 +17,17 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PYTHON_SRC = REPO_ROOT / "python"
+if str(PYTHON_SRC) not in sys.path:
+    sys.path.insert(0, str(PYTHON_SRC))
+from bridge import platform_compat  # noqa: E402
+
 ADDON_SRC = PYTHON_SRC / "blender_mcp_bridge.py"
 SCENE_SRC = PYTHON_SRC / "bridge" / "scene.py"
-DEFAULT_BLENDER = Path(r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
+DEFAULT_BLENDER = platform_compat.default_blender_executable()
 
 RUNBOOK = """GUI addon verification (View3D > Sidebar > MCP Bridge):
 1. Install the addon:
-   - Interactive: run `python scripts/verify_gui_addon.py --install` (uses %APPDATA%).
+   - Interactive: run `python scripts/verify_gui_addon.py --install` (uses the platform Blender addon directory).
    - Or from MCP: blender_session {action: "install_addon"}.
 2. Launch GUI Blender (not --background), open Preferences > Add-ons, enable
    "Rust Blender CRUD MCP Bridge". The sidebar tab "MCP Bridge" appears in the 3D View.
@@ -103,17 +107,20 @@ print("GUI_ADDON_SMOKE_OK")
 '''
 
 
-def resolve_target(appdata: Path) -> Path:
-    return (
-        appdata
-        / "Blender Foundation"
-        / "Blender"
-        / "5.2"
-        / "scripts"
-        / "addons"
-        / "blender_mcp_bridge"
-        / "__init__.py"
-    )
+def default_appdata_base() -> Path:
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+    if sys.platform == "darwin":
+        return Path.home()
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+
+
+def resolve_target(appdata: Path | None = None) -> Path:
+    if appdata is not None:
+        return platform_compat.default_addon_target(base=appdata)
+    if os.environ.get("BLENDER_USER_SCRIPTS"):
+        return platform_compat.default_addon_target()
+    return platform_compat.default_addon_target(base=default_appdata_base())
 
 
 def check_source() -> list[str]:
@@ -160,7 +167,7 @@ def _ignore_non_python_entries(directory: str, names: list[str]) -> set[str]:
     return ignored
 
 
-def install_addon(appdata: Path) -> Path:
+def install_addon(appdata: Path | None = None) -> Path:
     if not ADDON_SRC.is_file():
         raise FileNotFoundError(ADDON_SRC)
     target = resolve_target(appdata)
@@ -190,6 +197,8 @@ def headless_smoke(blender: Path, appdata: Path) -> tuple[bool, str]:
     tmp = Path(tempfile.mkdtemp(prefix="bmb_gui_smoke_"))
     env = os.environ.copy()
     env["APPDATA"] = str(appdata)
+    env["HOME"] = str(appdata)
+    env["XDG_CONFIG_HOME"] = str(appdata)
     env["BLENDER_USER_SCRIPTS"] = str(addons_root.parent)
     env["BLENDER_MCP_INSTANCE_FILE"] = str(tmp / "instance.json")
     env["BLENDER_MCP_ROOTS"] = str(tmp)
@@ -230,14 +239,14 @@ def main() -> int:
         return 1
     print("PASS addon source checks (panel, masked token, new_scene read_homefile)")
 
-    appdata = Path(args.appdata) if args.appdata else Path(os.environ.get("APPDATA", str(Path.home())))
+    explicit_appdata = Path(args.appdata) if args.appdata else None
     if args.install:
-        target = install_addon(appdata)
+        target = install_addon(explicit_appdata)
         print(f"installed addon to {target}")
 
     if args.headless_smoke:
-        smoke_appdata = Path(args.appdata) if args.appdata else Path(tempfile.mkdtemp(prefix="bmb_gui_appdata_"))
-        cleanup = not args.appdata
+        smoke_appdata = explicit_appdata if explicit_appdata is not None else Path(tempfile.mkdtemp(prefix="bmb_gui_appdata_"))
+        cleanup = explicit_appdata is None
         try:
             ok, output = headless_smoke(Path(args.blender), smoke_appdata)
         finally:

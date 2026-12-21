@@ -29,20 +29,14 @@ if PYTHON_DIR not in sys.path:
     sys.path.insert(0, PYTHON_DIR)
 
 import blender_mcp_bridge as bmb  # noqa: E402
+from bridge import platform_compat  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_LINE_BYTES = 16 * 1024 * 1024
 
 
 def find_mcp_exe() -> Path:
-    candidates = [
-        REPO_ROOT / "target" / "debug" / "blender-mcp.exe",
-        REPO_ROOT / "target" / "x86_64-pc-windows-gnu" / "debug" / "blender-mcp.exe",
-    ]
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return candidates[0]
+    return platform_compat.default_mcp_binary(REPO_ROOT)
 
 
 def pump_bridge(bridge, ms=5.0):

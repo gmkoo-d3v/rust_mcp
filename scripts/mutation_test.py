@@ -19,7 +19,12 @@ import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_BLENDER = Path(r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
+PYTHON_DIR = REPO_ROOT / "python"
+if str(PYTHON_DIR) not in sys.path:
+    sys.path.insert(0, str(PYTHON_DIR))
+from bridge import platform_compat  # noqa: E402
+
+DEFAULT_BLENDER = platform_compat.default_blender_executable()
 
 MUTANTS = [
     {
@@ -1446,6 +1451,78 @@ MUTANTS = [
         cam_obj.data.show_background_images = show_before""",
         "runner": {"kind": "python", "probe": "wave7_b4_background_image_rollback"},
         "description": "background_image restores the previous overlay atomically on apply failure",
+    },
+    {
+        "id": "rust_platform_macos_config_dir",
+        "file": "src/platform.rs",
+        "find": 'if comp == "application support" || comp == ".config" {',
+        "replace": 'if comp == "application support disabled" || comp == ".config" {',
+        "runner": {"kind": "rust", "test": "test_blender_config_dir_blocks_all_platforms"},
+        "description": "macOS Application Support Blender config directory blocked",
+    },
+    {
+        "id": "rust_platform_linux_config_dir",
+        "file": "src/platform.rs",
+        "find": 'if comp == "application support" || comp == ".config" {',
+        "replace": 'if comp == "application support" {',
+        "runner": {"kind": "rust", "test": "test_blender_config_dir_blocks_all_platforms"},
+        "description": "Linux .config Blender config directory blocked",
+    },
+    {
+        "id": "rust_platform_roots_split_windows",
+        "file": "src/platform.rs",
+        "find": "HostOs::Windows => raw.split(';').collect(),",
+        "replace": "HostOs::Windows => raw.split([';', ':']).collect(),",
+        "runner": {"kind": "rust", "test": "test_split_and_join_roots_env_platform_delimiters"},
+        "description": "Windows BLENDER_MCP_ROOTS splits only on ';'",
+    },
+    {
+        "id": "py_platform_macos_config_dir",
+        "file": "python/bridge/platform_compat.py",
+        "find": '        if part in ("application support", ".config"):',
+        "replace": '        if part in ("application support disabled", ".config"):',
+        "runner": {"kind": "python", "probe": "platform_policies"},
+        "description": "Python macOS Blender config directory blocked",
+    },
+    {
+        "id": "py_platform_linux_config_dir",
+        "file": "python/bridge/platform_compat.py",
+        "find": '        if part in ("application support", ".config"):',
+        "replace": '        if part in ("application support", ".config disabled"):',
+        "runner": {"kind": "python", "probe": "platform_policies"},
+        "description": "Python Linux .config Blender config directory blocked",
+    },
+    {
+        "id": "py_platform_roots_split_windows",
+        "file": "python/bridge/platform_compat.py",
+        "find": '        return [_windows_path(part.strip()) for part in raw.split(";") if part.strip()]',
+        "replace": '        return [_windows_path(part.strip()) for part in raw.replace(";", ":").split(":") if part.strip()]',
+        "runner": {"kind": "python", "probe": "platform_policies"},
+        "description": "Python Windows BLENDER_MCP_ROOTS splits only on ';'",
+    },
+    {
+        "id": "py_platform_roots_split_posix",
+        "file": "python/bridge/platform_compat.py",
+        "find": '    parts = raw.replace(";", ":").split(":")',
+        "replace": '    parts = raw.split(":")',
+        "runner": {"kind": "python", "probe": "platform_policies"},
+        "description": "Python POSIX BLENDER_MCP_ROOTS accepts ':' and legacy ';'",
+    },
+    {
+        "id": "py_transport_posix_watchdog_reparent",
+        "file": "python/bridge/transport.py",
+        "find": "    if direct_parent and getppid() != parent_pid:",
+        "replace": "    if False and direct_parent and getppid() != parent_pid:",
+        "runner": {"kind": "python", "probe": "posix_watchdog"},
+        "description": "POSIX ParentWatchdog detects reparented child after parent death",
+    },
+    {
+        "id": "py_vse_strict_explicit_encoder",
+        "file": "python/bridge/vse.py",
+        "find": '    explicit = requested != "auto"',
+        "replace": "    explicit = False",
+        "runner": {"kind": "python", "probe": "strict_explicit_encoder"},
+        "description": "explicit VSE encoder never falls back after preflight failure",
     },
 ]
 
@@ -3874,6 +3951,89 @@ def probe_wave7_b4_background_image_rollback():
     ), (bg.image.filepath, bg.alpha, bg.display_depth, bg.frame_method)
 
 
+def probe_platform_policies():
+    from bridge import platform_compat as pc
+
+    assert pc.is_blender_config_dir(("library", "application support", "blender", "config"))
+    assert pc.is_blender_config_dir(
+        ("users", "alice", "library", "application support", "blender", "5.2", "config")
+    )
+    assert pc.is_blender_config_dir((".config", "blender", "custom", "config"))
+    assert pc.is_blender_config_dir(("home", "alice", ".config", "blender", "5.2", "config"))
+    assert pc.is_blender_config_dir(("home", "alice", "blender", "5.2", "config"))
+    assert not pc.is_blender_config_dir(("home", "alice", "blender", "5.2", "scripts"))
+    win = pc._split_roots_env_for("windows", r"C:\work;C:\out")
+    assert [p.as_posix() for p in win] == ["C:/work", "C:/out"], win
+    assert len(pc._split_roots_env_for("windows", r"C:\work:C:\out")) == 1
+    posix = pc._split_roots_env_for("linux", "/work:/out;/legacy")
+    assert [p.as_posix() for p in posix] == ["/work", "/out", "/legacy"], posix
+    assert (
+        pc._default_instance_file_for("linux", {"HOME": "/home/alice"}.get, "/tmp/fallback").as_posix()
+        == "/home/alice/.local/state/rust-blender-mcp/instance.json"
+    )
+    assert (
+        pc._default_instance_file_for("macos", {"HOME": "/Users/alice"}.get, "/tmp/fallback").as_posix()
+        == "/Users/alice/Library/Caches/rust-blender-mcp/instance.json"
+    )
+
+
+def probe_posix_watchdog():
+    from bridge import transport
+
+    calls = []
+
+    def kill(pid, sig):
+        calls.append((pid, sig))
+
+    assert transport._posix_parent_alive(100, True, getppid=lambda: 200, kill=kill) is False
+    assert calls == []
+    assert transport._posix_parent_alive(100, True, getppid=lambda: 100, kill=kill) is True
+    assert calls == [(100, 0)]
+
+    def missing(_pid, _sig):
+        raise ProcessLookupError
+
+    def denied(_pid, _sig):
+        raise PermissionError
+
+    assert transport._posix_parent_alive(100, False, getppid=lambda: 1, kill=missing) is False
+    assert transport._posix_parent_alive(100, False, getppid=lambda: 1, kill=denied) is True
+
+
+def probe_strict_explicit_encoder():
+    import types
+    from pathlib import Path
+    from unittest import mock
+    from bridge import vse
+
+    tmp = os.environ["BLENDER_MCP_ROOTS"]
+    frames = Path(tmp) / "strict_frames"
+    frames.mkdir(parents=True, exist_ok=True)
+    mp4 = Path(tmp) / "strict.mp4"
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        mp4.write_bytes(b"mp4")
+        return types.SimpleNamespace(returncode=0, stdout="", stderr=" ".join(cmd))
+
+    with mock.patch.object(vse, "_vse_ffmpeg_tools", return_value=("/fake/ffmpeg", None)), \
+         mock.patch.object(vse, "_vse_ffmpeg_has_encoder", side_effect=lambda _f, enc: (True, enc)), \
+         mock.patch.object(vse, "_vse_encoder_preflight", side_effect=lambda _f, enc, _p, _c: {"ok": enc != "h264_nvenc", "encoder": enc, "command": [], "stderr_tail": ""}), \
+         mock.patch.object(vse.platform_compat, "vse_encoder_probe_order", return_value=("h264_nvenc", "libx264")), \
+         mock.patch.object(vse.subprocess, "run", side_effect=fake_run):
+        try:
+            vse._vse_encode(frames, None, mp4, 12.0, 1, {"encoder": "h264_nvenc", "preset": "p5", "cq": 19})
+        except bmb.BridgeError as exc:
+            assert exc.code == "UNSUPPORTED", exc.code
+        else:
+            raise AssertionError("explicit h264_nvenc fell back to another encoder")
+        assert calls == [], calls
+        res = vse._vse_encode(frames, None, mp4, 12.0, 1, {"encoder": "auto", "preset": "p5", "cq": 19})
+        assert res["encoder"] == "libx264" and res["hardware_accelerated"] is False, res
+        assert len(calls) == 1, calls
+
+
 PROBES = {
     "bool": probe_bool,
     "use_scripts": probe_use_scripts,
@@ -3987,6 +4147,9 @@ PROBES = {
     "wave7_b4_material_keyframes": probe_wave7_b4_material_keyframes,
     "wave7_b4_background_image_in_place": probe_wave7_b4_background_image_in_place,
     "wave7_b4_background_image_rollback": probe_wave7_b4_background_image_rollback,
+    "platform_policies": probe_platform_policies,
+    "posix_watchdog": probe_posix_watchdog,
+    "strict_explicit_encoder": probe_strict_explicit_encoder,
 }
 
 argv = sys.argv

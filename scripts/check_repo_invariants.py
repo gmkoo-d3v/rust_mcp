@@ -35,17 +35,45 @@ def _iter_python_files(root: Path, rel_paths: list[str]) -> list[Path]:
 def check_addon_single_package_layout(repo: Path) -> list[str]:
     errors: list[str] = []
     session_rs = (repo / "src" / "session.rs").read_text(encoding="utf-8")
-    if '.join("blender_mcp_bridge")\n            .join("__init__.py")' not in session_rs:
+    platform_rs = (repo / "src" / "platform.rs").read_text(encoding="utf-8")
+    platform_py = (repo / "python" / "bridge" / "platform_compat.py").read_text(encoding="utf-8")
+    if "resolve_addon_target_for" not in session_rs or "default_addon_target_for" not in session_rs:
         errors.append(
-            "[addon-package-layout] src/session.rs resolve_addon_target must resolve to "
-            "scripts/addons/blender_mcp_bridge/__init__.py (prevents Blender 5.2 missing 'bl_info' "
-            "warnings and top-level scripts/addons/bridge/ collisions)."
+            "[addon-package-layout] src/session.rs must resolve addon targets through "
+            "platform::resolve_addon_target_for and platform::default_addon_target_for."
         )
+    for token in (
+        '.join("blender_mcp_bridge")',
+        '.join("__init__.py")',
+        '"Blender Foundation"',
+        '"Application Support"',
+        '"scripts"',
+        '"addons"',
+    ):
+        if token not in platform_rs:
+            errors.append(
+                f"[addon-package-layout] src/platform.rs is missing {token!r}; keep the "
+                "Windows, macOS, and Linux addon layouts in scripts/addons/blender_mcp_bridge/__init__.py."
+            )
+    for token in (
+        '"blender_mcp_bridge"',
+        '"__init__.py"',
+        '"Blender Foundation"',
+        '"Application Support"',
+        '"scripts"',
+        '"addons"',
+        '"BLENDER_USER_SCRIPTS"',
+    ):
+        if token not in platform_py:
+            errors.append(
+                f"[addon-package-layout] python/bridge/platform_compat.py is missing {token!r}; "
+                "keep Python addon targets in 1:1 parity with src/platform.rs."
+            )
     verify_py = (repo / "scripts" / "verify_gui_addon.py").read_text(encoding="utf-8")
-    if '"blender_mcp_bridge"' not in verify_py or '"__init__.py"' not in verify_py:
+    if "default_addon_target" not in verify_py:
         errors.append(
-            "[addon-package-layout] scripts/verify_gui_addon.py must install into "
-            "scripts/addons/blender_mcp_bridge/__init__.py and nested bridge/."
+            "[addon-package-layout] scripts/verify_gui_addon.py must resolve the addon target "
+            "through platform_compat.default_addon_target for Windows, macOS, and Linux."
         )
     if "copytree(" not in verify_py:
         errors.append(
@@ -152,19 +180,31 @@ def check_no_unclosed_popen_open_handles(repo: Path) -> list[str]:
 def check_rust_python_sandbox_parity(repo: Path) -> list[str]:
     errors: list[str] = []
     cfg_rs = (repo / "src" / "config.rs").read_text(encoding="utf-8")
+    platform_rs = (repo / "src" / "platform.rs").read_text(encoding="utf-8")
     sec_py = (repo / "python" / "bridge" / "security.py").read_text(encoding="utf-8")
+    platform_py = (repo / "python" / "bridge" / "platform_compat.py").read_text(encoding="utf-8")
     for token in ("is_windows_reserved_device_name", "CONIN$", "is_reparse_or_symlink", "is_loopback_host"):
         if token not in cfg_rs:
             errors.append(
                 f"[sandbox-parity] src/config.rs is missing required sandbox guard {token!r}; "
                 "restore it and re-run formal_sandbox_and_png_bounds."
             )
+    if "pub fn is_blender_config_dir" not in platform_rs or "is_blender_config_dir" not in cfg_rs:
+        errors.append(
+            "[sandbox-parity] src/platform.rs must define is_blender_config_dir and src/config.rs "
+            "must call it so Windows, macOS, and Linux Blender config directories stay blocked."
+        )
     for token in ("_is_windows_reserved_device_name", "CONIN$", "_trim_trailing_dot_space"):
         if token not in sec_py:
             errors.append(
                 f"[sandbox-parity] python/bridge/security.py is missing required sandbox guard {token!r}; "
                 "keep Python path validation in parity with src/config.rs."
             )
+    if "def is_blender_config_dir" not in platform_py or "is_blender_config_dir" not in sec_py:
+        errors.append(
+            "[sandbox-parity] python/bridge/platform_compat.py must define is_blender_config_dir and "
+            "python/bridge/security.py must call it in parity with src/config.rs."
+        )
     return errors
 
 

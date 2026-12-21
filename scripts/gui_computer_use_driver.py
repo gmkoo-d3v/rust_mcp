@@ -44,10 +44,13 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+PYTHON_DIR = REPO_ROOT / "python"
+for _p in (str(SCRIPTS_DIR), str(PYTHON_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-import verify_gui_addon
+from bridge import platform_compat  # noqa: E402
+import verify_gui_addon  # noqa: E402
 
 def _resolve_default_orca() -> Path:
     found = shutil.which("orca")
@@ -58,9 +61,9 @@ def _resolve_default_orca() -> Path:
     return base / "Programs" / "orca" / "resources" / "bin" / "orca.exe"
 
 
-DEFAULT_BLENDER = Path(r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
+DEFAULT_BLENDER = platform_compat.default_blender_executable()
 DEFAULT_ORCA = _resolve_default_orca()
-DEFAULT_MCP_BIN = REPO_ROOT / "target" / "x86_64-pc-windows-gnu" / "debug" / "blender-mcp.exe"
+DEFAULT_MCP_BIN = platform_compat.default_mcp_binary(REPO_ROOT)
 WINDOW_GEOMETRY = (80, 80, 1200, 760)
 
 

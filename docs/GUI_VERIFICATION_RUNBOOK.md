@@ -20,7 +20,7 @@ python scripts/verify_gui_addon.py --headless-smoke
 python scripts/verify_gui_addon.py --install
 ```
 
-또는 MCP에서 `blender_session { "action": "install_addon" }`을 호출한다. 설치 경로는 `%APPDATA%\Blender Foundation\Blender\5.2\scripts\addons\blender_mcp_bridge\__init__.py`와 내부 `bridge\*.py` 단일 패키지다.
+또는 MCP에서 `blender_session { "action": "install_addon" }`을 호출한다. 설치 경로는 플랫폼별 Blender 사용자 scripts 디렉터리 아래 `addons/blender_mcp_bridge/__init__.py`와 내부 `bridge/*.py` 단일 패키지다. Windows는 `%APPDATA%\Blender Foundation\Blender\5.2\scripts`, macOS는 `~/Library/Application Support/Blender/5.2/scripts`, Linux는 `${XDG_CONFIG_HOME:-~/.config}/blender/5.2/scripts`를 쓴다. `BLENDER_USER_SCRIPTS`가 설정되면 그 아래 `addons/blender_mcp_bridge/__init__.py`를 쓴다.
 
 ## GUI 수동 검증 절차
 

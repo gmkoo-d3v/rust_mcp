@@ -4,6 +4,7 @@ Run: blender --background --factory-startup --python python/tests/test_cross_pla
 """
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -528,29 +529,128 @@ class TestVseEncoderAndFontPolicy(unittest.TestCase):
         self.assertTrue(vt.hardware)
         self.assertEqual(vt.build_args("p5", 19)[:4], ["-c:v", "h264_videotoolbox", "-q:v", "63"])
         vaapi = vse.VSE_ENCODER_SPECS["h264_vaapi"]
-        self.assertEqual(vaapi.pre_input_args, ("-vaapi_device", "/dev/dri/renderD128"))
         self.assertEqual(
             vaapi.build_args("p5", 19),
             ["-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", "-qp", "19"],
         )
-        self.assertFalse(vaapi.pixel_format)
+        self.assertIsNone(vaapi.pixel_format)
         amf = vse.VSE_ENCODER_SPECS["h264_amf"]
         self.assertEqual(
             amf.build_args("p5", 23),
             ["-c:v", "h264_amf", "-rc", "cqp", "-qp_i", "23", "-qp_p", "23"],
         )
         qsv = vse.VSE_ENCODER_SPECS["h264_qsv"]
+        self.assertEqual(qsv.pixel_format, "nv12")
         self.assertEqual(
             qsv.build_args("p5", 20),
             ["-c:v", "h264_qsv", "-global_quality", "20"],
         )
+        self.assertEqual(
+            qsv.build_args("p5", 0),
+            ["-c:v", "h264_qsv", "-global_quality", "1"],
+        )
         x264 = vse.VSE_ENCODER_SPECS["libx264"]
         self.assertFalse(x264.hardware)
+        self.assertEqual(x264.pixel_format, "yuv420p")
         self.assertEqual(
             x264.build_args("p5", 19), ["-c:v", "libx264", "-preset", "fast", "-crf", "19"]
         )
 
-    def _run_encode(self, params, *, listed, preflight_ok, probe_order=("h264_nvenc", "libx264")):
+    def test_vaapi_device_override_and_auto_pick(self):
+        self.assertEqual(vse._vse_vaapi_device(environ={}), "/dev/dri/renderD128")
+        self.assertEqual(
+            vse._vse_vaapi_device(
+                environ={"BLENDER_MCP_VAAPI_DEVICE": "  /dev/dri/renderD130  "}
+            ),
+            "/dev/dri/renderD130",
+        )
+        dri = self.tmp / "dri"
+        dri.mkdir()
+        (dri / "card0").write_text("x", encoding="utf-8")
+        (dri / "renderD129").write_text("x", encoding="utf-8")
+        (dri / "renderD128").write_text("x", encoding="utf-8")
+        self.assertEqual(
+            vse._vse_vaapi_device(dri_dir=dri, environ={}), str(dri / "renderD128")
+        )
+        only = self.tmp / "dri_only"
+        only.mkdir()
+        (only / "renderD130").write_text("x", encoding="utf-8")
+        self.assertEqual(
+            vse._vse_vaapi_device(dri_dir=only, environ={}), str(only / "renderD130")
+        )
+        self.assertEqual(
+            vse._vse_vaapi_device(dri_dir=self.tmp / "missing", environ={}),
+            "/dev/dri/renderD128",
+        )
+
+    def test_preflight_pixel_format_matches_encode_command_and_timeout(self):
+        ok_proc = types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        with mock.patch.object(vse, "_vse_vaapi_device", return_value="/dev/dri/renderD128"), \
+             mock.patch.object(vse.subprocess, "run", return_value=ok_proc):
+            for encoder in (
+                "h264_qsv",
+                "h264_nvenc",
+                "h264_videotoolbox",
+                "h264_amf",
+                "libx264",
+            ):
+                pre = vse._vse_encoder_preflight("/fake/ffmpeg", encoder, "p5", 19)
+                expected_fmt = "nv12" if encoder == "h264_qsv" else "yuv420p"
+                cmd = pre["command"]
+                idx = cmd.index("-pix_fmt")
+                self.assertEqual(cmd[idx : idx + 2], ["-pix_fmt", expected_fmt], encoder)
+            vaapi = vse._vse_encoder_preflight("/fake/ffmpeg", "h264_vaapi", "p5", 19)
+            cmd = vaapi["command"]
+            self.assertIn("format=nv12,hwupload", cmd)
+            self.assertNotIn("-pix_fmt", cmd)
+            dev_idx = cmd.index("-vaapi_device")
+            self.assertEqual(
+                cmd[dev_idx : dev_idx + 2], ["-vaapi_device", "/dev/dri/renderD128"]
+            )
+        with mock.patch.object(
+            vse.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(cmd="ffmpeg", timeout=120),
+        ):
+            timed_out = vse._vse_encoder_preflight("/fake/ffmpeg", "h264_nvenc", "p5", 19)
+        self.assertFalse(timed_out["ok"])
+        with mock.patch.object(vse.subprocess, "run", side_effect=OSError("missing")):
+            missing = vse._vse_encoder_preflight("/fake/ffmpeg", "h264_nvenc", "p5", 19)
+        self.assertFalse(missing["ok"])
+
+    def test_build_encode_cmd_uses_encoder_pixel_format(self):
+        frames = self.tmp / "frames_build"
+        frames.mkdir(exist_ok=True)
+        rate = vse._vse_rate_fraction(12.0)
+        with mock.patch.object(vse, "_vse_vaapi_device", return_value="/dev/dri/renderD128"):
+            qsv_cmd = vse._vse_build_encode_cmd(
+                "/fake/ffmpeg", frames, None, self.tmp / "qsv.mp4", 12.0, 1,
+                "h264_qsv", "p5", 19, rate,
+            )
+            vaapi_cmd = vse._vse_build_encode_cmd(
+                "/fake/ffmpeg", frames, None, self.tmp / "vaapi.mp4", 12.0, 1,
+                "h264_vaapi", "p5", 19, rate,
+            )
+            x264_cmd = vse._vse_build_encode_cmd(
+                "/fake/ffmpeg", frames, None, self.tmp / "x264.mp4", 12.0, 1,
+                "libx264", "p5", 19, rate,
+            )
+        idx = qsv_cmd.index("-pix_fmt")
+        self.assertEqual(qsv_cmd[idx : idx + 2], ["-pix_fmt", "nv12"])
+        self.assertIn("format=nv12,hwupload", vaapi_cmd)
+        self.assertNotIn("-pix_fmt", vaapi_cmd)
+        idx = x264_cmd.index("-pix_fmt")
+        self.assertEqual(x264_cmd[idx : idx + 2], ["-pix_fmt", "yuv420p"])
+
+    def _run_encode(
+        self,
+        params,
+        *,
+        listed,
+        preflight_ok,
+        probe_order=("h264_nvenc", "libx264"),
+        probe=None,
+    ):
         frames = self.tmp / "frames"
         frames.mkdir(exist_ok=True)
         mp4 = self.tmp / "out.mp4"
@@ -564,6 +664,7 @@ class TestVseEncoderAndFontPolicy(unittest.TestCase):
         with mock.patch.object(vse, "_vse_ffmpeg_tools", return_value=("/fake/ffmpeg", None)), \
              mock.patch.object(vse, "_vse_ffmpeg_has_encoder", side_effect=lambda _f, enc: (enc in listed, " ".join(listed))), \
              mock.patch.object(vse, "_vse_encoder_preflight", side_effect=lambda _f, enc, _p, _c: {"ok": preflight_ok(enc), "encoder": enc, "command": [], "stderr_tail": ""}), \
+             mock.patch.object(vse, "_vse_ffprobe", return_value=probe), \
              mock.patch.object(vse.platform_compat, "vse_encoder_probe_order", return_value=tuple(probe_order)), \
              mock.patch.object(vse.subprocess, "run", side_effect=fake_run):
             try:
@@ -629,6 +730,68 @@ class TestVseEncoderAndFontPolicy(unittest.TestCase):
         self.assertEqual(result["encoder"], "h264_nvenc")
         self.assertTrue(result["hardware_accelerated"])
         self.assertEqual(len(calls), 1)
+
+    def test_auto_libx264_fallback_sets_cpu_fallback_and_verifies_probe(self):
+        probe = {"streams": [{"codec_type": "video", "codec_name": "h264"}]}
+        result, exc, _calls = self._run_encode(
+            {"encoder": "auto", "preset": "p5", "cq": 19},
+            listed={"h264_nvenc", "libx264"},
+            preflight_ok=lambda enc: enc == "libx264",
+            probe=probe,
+        )
+        self.assertIsNone(exc)
+        self.assertEqual(result["encoder"], "libx264")
+        self.assertTrue(result["cpu_fallback"])
+        self.assertFalse(result["intel_fallback"])
+        self.assertTrue(result["encoder_verified"])
+
+    def test_auto_qsv_selection_sets_intel_fallback(self):
+        probe = {"streams": [{"codec_type": "video", "codec_name": "h264"}]}
+        result, exc, _calls = self._run_encode(
+            {"encoder": "auto", "preset": "p5", "cq": 19},
+            listed={"h264_nvenc", "h264_qsv", "libx264"},
+            preflight_ok=lambda enc: enc == "h264_qsv",
+            probe_order=("h264_nvenc", "h264_qsv", "libx264"),
+            probe=probe,
+        )
+        self.assertIsNone(exc)
+        self.assertEqual(result["encoder"], "h264_qsv")
+        self.assertTrue(result["intel_fallback"])
+        self.assertFalse(result["cpu_fallback"])
+        self.assertTrue(result["encoder_verified"])
+
+    def test_explicit_encoder_has_no_fallback_flags(self):
+        probe = {"streams": [{"codec_type": "video", "codec_name": "h264"}]}
+        result, exc, _calls = self._run_encode(
+            {"encoder": "libx264", "preset": "p5", "cq": 19},
+            listed={"h264_nvenc", "libx264"},
+            preflight_ok=lambda _enc: True,
+            probe=probe,
+        )
+        self.assertIsNone(exc)
+        self.assertFalse(result["cpu_fallback"])
+        self.assertFalse(result["intel_fallback"])
+        self.assertTrue(result["encoder_verified"])
+
+    def test_encoder_verified_uses_ffprobe_not_log_name(self):
+        probe = {"streams": [{"codec_type": "video", "codec_name": "h264"}]}
+        result, exc, _calls = self._run_encode(
+            {"encoder": "h264_videotoolbox", "preset": "p5", "cq": 19},
+            listed={"h264_videotoolbox"},
+            preflight_ok=lambda _enc: True,
+            probe=probe,
+        )
+        self.assertIsNone(exc)
+        self.assertTrue(result["encoder_verified"])
+        bad_probe = {"streams": [{"codec_type": "video", "codec_name": "vp9"}]}
+        result2, exc2, _calls = self._run_encode(
+            {"encoder": "h264_vaapi", "preset": "p5", "cq": 19},
+            listed={"h264_vaapi"},
+            preflight_ok=lambda _enc: True,
+            probe=bad_probe,
+        )
+        self.assertIsNone(exc2)
+        self.assertFalse(result2["encoder_verified"])
 
     def test_default_font_token_falls_back_to_builtin_when_no_system_font(self):
         with mock.patch.object(vse.platform_compat, "resolve_vse_font_path", return_value=None):

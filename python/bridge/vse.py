@@ -113,7 +113,7 @@ def _vse_amf_args(preset: str, cq: int) -> list[str]:
 
 
 def _vse_qsv_args(preset: str, cq: int) -> list[str]:
-    return ["-c:v", "h264_qsv", "-global_quality", str(cq)]
+    return ["-c:v", "h264_qsv", "-global_quality", str(max(1, int(cq)))]
 
 
 def _vse_libx264_args(preset: str, cq: int) -> list[str]:
@@ -131,26 +131,46 @@ def _vse_libx264_args(preset: str, cq: int) -> list[str]:
 class VseEncoderSpec:
     name: str
     hardware: bool
-    pre_input_args: tuple[str, ...]
     build_args: Callable[[str, int], list[str]]
-    pixel_format: bool = True
+    pixel_format: str | None = "yuv420p"
+
+
+def _vse_vaapi_device(dri_dir: Path = Path("/dev/dri"), environ=None) -> str:
+    env = os.environ if environ is None else environ
+    override = str(env.get("BLENDER_MCP_VAAPI_DEVICE") or "").strip()
+    if override:
+        return override
+    try:
+        nodes = sorted(
+            node for node in Path(dri_dir).iterdir() if node.name.startswith("renderD")
+        )
+    except OSError:
+        nodes = []
+    if nodes:
+        return str(nodes[0])
+    return "/dev/dri/renderD128"
+
+
+def _vse_pre_input_args(encoder: str) -> tuple[str, ...]:
+    if encoder == "h264_vaapi":
+        return ("-vaapi_device", _vse_vaapi_device())
+    return ()
 
 
 VSE_ENCODER_SPECS = {
-    "h264_nvenc": VseEncoderSpec("h264_nvenc", True, (), _vse_nvenc_args),
+    "h264_nvenc": VseEncoderSpec("h264_nvenc", True, _vse_nvenc_args),
     "h264_videotoolbox": VseEncoderSpec(
-        "h264_videotoolbox", True, (), _vse_videotoolbox_args
+        "h264_videotoolbox", True, _vse_videotoolbox_args
     ),
     "h264_vaapi": VseEncoderSpec(
         "h264_vaapi",
         True,
-        ("-vaapi_device", "/dev/dri/renderD128"),
         _vse_vaapi_args,
-        pixel_format=False,
+        pixel_format=None,
     ),
-    "h264_amf": VseEncoderSpec("h264_amf", True, (), _vse_amf_args),
-    "h264_qsv": VseEncoderSpec("h264_qsv", True, (), _vse_qsv_args),
-    "libx264": VseEncoderSpec("libx264", False, (), _vse_libx264_args),
+    "h264_amf": VseEncoderSpec("h264_amf", True, _vse_amf_args),
+    "h264_qsv": VseEncoderSpec("h264_qsv", True, _vse_qsv_args, pixel_format="nv12"),
+    "libx264": VseEncoderSpec("libx264", False, _vse_libx264_args),
 }
 
 VSE_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".exr", ".tif", ".tiff", ".bmp", ".webp"}
@@ -2094,7 +2114,7 @@ def _vse_encoder_preflight(ffmpeg: str, encoder: str, preset: str, cq: int) -> d
         "-hide_banner",
         "-loglevel",
         "error",
-        *spec.pre_input_args,
+        *_vse_pre_input_args(encoder),
         "-f",
         "lavfi",
         "-i",
@@ -2102,11 +2122,19 @@ def _vse_encoder_preflight(ffmpeg: str, encoder: str, preset: str, cq: int) -> d
         "-frames:v",
         "1",
         *spec.build_args(preset, cq),
-        "-f",
-        "null",
-        "-",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if spec.pixel_format:
+        cmd.extend(["-pix_fmt", spec.pixel_format])
+    cmd.extend(["-f", "null", "-"])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return {
+            "ok": False,
+            "encoder": encoder,
+            "command": cmd,
+            "stderr_tail": f"preflight failed to run: {exc}",
+        }
     return {
         "ok": proc.returncode == 0,
         "encoder": encoder,
@@ -2160,7 +2188,7 @@ def _vse_build_encode_cmd(
         "-hide_banner",
         "-loglevel",
         "info",
-        *spec.pre_input_args,
+        *_vse_pre_input_args(encoder),
         "-framerate",
         _vse_rate_string(fps),
         "-start_number",
@@ -2172,7 +2200,7 @@ def _vse_build_encode_cmd(
         cmd.extend(["-i", str(wav)])
     cmd.extend(spec.build_args(preset, cq))
     if spec.pixel_format:
-        cmd.extend(["-pix_fmt", "yuv420p"])
+        cmd.extend(["-pix_fmt", spec.pixel_format])
     cmd.extend(["-movflags", "+faststart"])
     if wav is not None:
         cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000"])
@@ -2187,6 +2215,28 @@ def _vse_build_encode_cmd(
             cmd.append("-shortest")
     cmd.append(str(mp4))
     return cmd
+
+
+def _vse_encoder_verified(
+    chosen: str, probe: dict | None, final_cmd: list[str], final_log: str
+) -> bool:
+    try:
+        codec_idx = final_cmd.index("-c:v")
+    except ValueError:
+        return False
+    if codec_idx + 1 >= len(final_cmd) or final_cmd[codec_idx + 1] != chosen:
+        return False
+    if isinstance(probe, dict) and "error" not in probe:
+        streams = probe.get("streams")
+        if isinstance(streams, list):
+            return any(
+                isinstance(stream, dict)
+                and stream.get("codec_type") == "video"
+                and str(stream.get("codec_name", "")).lower() == "h264"
+                for stream in streams
+            )
+    log_lower = final_log.lower()
+    return "h264" in log_lower and chosen in final_log
 
 
 def _vse_encode(frames_dir: Path, wav: Path | None, mp4: Path, fps: float, frame_start: int, params: dict) -> dict:
@@ -2205,6 +2255,7 @@ def _vse_encode(frames_dir: Path, wav: Path | None, mp4: Path, fps: float, frame
     attempts = []
     encoders_text = ""
     encode_failed = False
+    any_hw_failed = False
     chosen = None
     preflight = None
     final_cmd = None
@@ -2213,6 +2264,8 @@ def _vse_encode(frames_dir: Path, wav: Path | None, mp4: Path, fps: float, frame
         listed, encoders_text = _vse_ffmpeg_has_encoder(ffmpeg, candidate)
         if not listed:
             attempts.append({"encoder": candidate, "stage": "listed", "ok": False})
+            if candidate in VSE_HARDWARE_ENCODERS:
+                any_hw_failed = True
             if explicit:
                 raise BridgeError(
                     "UNSUPPORTED",
@@ -2223,6 +2276,8 @@ def _vse_encode(frames_dir: Path, wav: Path | None, mp4: Path, fps: float, frame
         pre = _vse_encoder_preflight(ffmpeg, candidate, preset, cq)
         attempts.append({"encoder": candidate, "stage": "preflight", "ok": bool(pre["ok"])})
         if not pre["ok"]:
+            if candidate in VSE_HARDWARE_ENCODERS:
+                any_hw_failed = True
             if explicit:
                 raise BridgeError(
                     "UNSUPPORTED",
@@ -2244,6 +2299,8 @@ def _vse_encode(frames_dir: Path, wav: Path | None, mp4: Path, fps: float, frame
         attempts[-1]["stage"] = "encode"
         attempts[-1]["ok"] = False
         encode_failed = True
+        if candidate in VSE_HARDWARE_ENCODERS:
+            any_hw_failed = True
         if explicit:
             raise BridgeError(
                 "EXECUTION_ERROR",
@@ -2271,14 +2328,16 @@ def _vse_encode(frames_dir: Path, wav: Path | None, mp4: Path, fps: float, frame
         "encoder": chosen,
         "hardware_accelerated": spec.hardware,
         "requested_encoder": requested,
-        "encoder_verified": chosen in final_log,
+        "encoder_verified": _vse_encoder_verified(
+            chosen, probe, final_cmd or [], final_log
+        ),
         "log_tail": final_log[-4000:],
         "mp4_size": int(mp4.stat().st_size),
         "ffprobe": probe,
         "preflight": preflight,
         "encoder_attempts": attempts,
-        "cpu_fallback": False,
-        "intel_fallback": False,
+        "cpu_fallback": requested == "auto" and chosen == "libx264" and any_hw_failed,
+        "intel_fallback": requested == "auto" and chosen == "h264_qsv",
     }
 
 def _vse_media_check(scene, se) -> list[dict]:
@@ -2781,8 +2840,8 @@ def _vse_render(scene, params: dict) -> dict:
                     "encoder": actual_encoder,
                     "hardware_accelerated": bool(encode and encode.get("hardware_accelerated")),
                     "vendor": VSE_ENCODER_VENDORS.get(actual_encoder) if actual_encoder else None,
-                    "cpu_fallback": False,
-                    "intel_fallback": False,
+                    "cpu_fallback": bool(encode and encode.get("cpu_fallback")),
+                    "intel_fallback": bool(encode and encode.get("intel_fallback")),
                     "encoder_verified": bool(encode and encode.get("encoder_verified")),
                 },
                 "supplemental_3d_render": (

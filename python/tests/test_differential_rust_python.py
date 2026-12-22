@@ -67,6 +67,7 @@ class RustMcpClient:
                 "BLENDER_MCP_ROOTS": str(tmp_dir),
                 "TEMP": str(child_tmp),
                 "TMP": str(child_tmp),
+                "TMPDIR": str(child_tmp),
             }
         )
         self._stderr = open(self.stderr_path, "w", encoding="utf-8")

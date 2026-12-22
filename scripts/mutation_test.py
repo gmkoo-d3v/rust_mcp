@@ -1686,7 +1686,9 @@ def probe_hello_timeout():
 
 def probe_security_traversal():
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    expect_bridge_error("INVALID_PARAMS", bmb.validate_safe_path, "..\\x.blend")
+    expect_bridge_error(
+        "INVALID_PARAMS", bmb.validate_safe_path, os.path.join("..", "x.blend")
+    )
 
 
 def probe_render_mode_before_path():
@@ -2527,6 +2529,17 @@ def probe_wave4_vse_cross_move_guard():
 
 
 def probe_wave4_vse_subtitle_rna_rollback():
+    from bridge import platform_compat
+
+    if sys.platform == "win32":
+        old_font_token, new_font_token = "malgun", "malgunbd"
+    else:
+        old_font_token, new_font_token = "sans", "serif"
+    old_font_path = platform_compat.resolve_vse_font_path(old_font_token)
+    new_font_path = platform_compat.resolve_vse_font_path(new_font_token)
+    assert old_font_path is not None, old_font_token
+    assert new_font_path is not None, new_font_token
+    assert old_font_path != new_font_path, (old_font_path, new_font_path)
     _wave4_b3_vse_setup(frame_end=64)
     png = _wave4_b3_png()
     bmb.handle_vse_edit(
@@ -2541,7 +2554,7 @@ def probe_wave4_vse_subtitle_rna_rollback():
                     "channel": 6,
                     "timeline_start": 5,
                     "duration_frames": 13,
-                    "font": "malgun",
+                    "font": old_font_token,
                     "font_size": 48,
                     "color": [1.0, 0.0, 0.0],
                     "box_color": [0.2, 0.0, 0.2, 1.0],
@@ -2569,7 +2582,7 @@ def probe_wave4_vse_subtitle_rna_rollback():
                     "channel": 6,
                     "timeline_start": 7,
                     "duration_frames": 20,
-                    "font": "malgunbd",
+                    "font": new_font_token,
                     "font_size": 72,
                     "color": [0.0, 1.0, 0.0],
                     "box_color": [0.9, 0.9, 0.9, 0.9],
@@ -2584,7 +2597,8 @@ def probe_wave4_vse_subtitle_rna_rollback():
         },
     )
     strip = bpy.data.scenes["MutVSE"].sequence_editor.strips["Sub"]
-    assert "malgun.ttf" in strip.font.filepath and "malgunbd" not in strip.font.filepath, strip.font.filepath
+    assert os.path.basename(strip.font.filepath) == old_font_path.name, strip.font.filepath
+    assert os.path.basename(strip.font.filepath) != new_font_path.name, strip.font.filepath
     assert [round(float(v), 4) for v in strip.color] == [1.0, 0.0, 0.0, 1.0], list(strip.color)
     assert [round(float(v), 4) for v in strip.box_color] == [0.2, 0.0, 0.2, 1.0], list(strip.box_color)
     assert abs(float(strip.location[0]) - 0.3) < 1e-4 and abs(float(strip.location[1]) - 0.25) < 1e-4
@@ -2604,7 +2618,7 @@ def probe_wave4_vse_subtitle_partial_update():
                     "channel": 6,
                     "timeline_start": 10,
                     "duration_frames": 40,
-                    "font": "malgun",
+                    "font": "default",
                     "font_size": 80,
                     "color": [1.0, 0.0, 0.0],
                     "box_color": [0.1, 0.2, 0.3, 0.5],
@@ -4281,6 +4295,7 @@ def run_mutant(workspace: Path, mutant: dict, blender: Path, probe_tmp: Path, ti
                 "BLENDER_MCP_INSTANCE_FILE": str(probe_tmp / "instance.json"),
                 "BLENDER_ALLOW_EXEC_BPY": "true",
                 "PYTHONDONTWRITEBYTECODE": "1",
+                "TMPDIR": str(probe_tmp),
             }
         )
         proc = subprocess.run(

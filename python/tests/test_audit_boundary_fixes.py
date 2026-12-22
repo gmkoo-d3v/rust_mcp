@@ -1495,8 +1495,8 @@ class TestWave5AuditFixes(AuditBoundaryFixesBase):
 
     def test_wave5_security_trailing_dot_space_components_rejected(self):
         for bad in (
-            "scripts \\addons.\\pwn.png",
-            "scripts \\addons\\pwn.py.",
+            os.path.join("scripts ", "addons.", "pwn.png"),
+            os.path.join("scripts ", "addons", "pwn.py."),
             "evil.py.",
             "evil.py ",
             "a.blend.",
@@ -1505,7 +1505,11 @@ class TestWave5AuditFixes(AuditBoundaryFixesBase):
                 with self.assertRaises(bmb.BridgeError) as ctx:
                     bmb.validate_safe_path(bad)
                 self.assertEqual(ctx.exception.code, "INVALID_PARAMS", ctx.exception.message)
-        for bad in ("config \\x.blend", "scripts \\addons.\\pwn.png", "startup.blend."):
+        for bad in (
+            os.path.join("config ", "x.blend"),
+            os.path.join("scripts ", "addons.", "pwn.png"),
+            "startup.blend.",
+        ):
             with self.subTest(bad=bad):
                 with self.assertRaises(bmb.BridgeError) as ctx:
                     bmb.validate_safe_blend_path(bad)
@@ -1628,7 +1632,16 @@ class TestStage3ThermosFixes(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_p1_dos_device_names_rejected_and_sanitize_name_hardened(self):
-        for bad in ("CON", "CON.png", "NUL.blend", "COM1.foo.png", "LPT1\\a.png", "CONIN$", "AUX.txt", "COM¹.png"):
+        for bad in (
+            "CON",
+            "CON.png",
+            "NUL.blend",
+            "COM1.foo.png",
+            os.path.join("LPT1", "a.png"),
+            "CONIN$",
+            "AUX.txt",
+            "COM¹.png",
+        ):
             with self.assertRaises(bmb.BridgeError) as ctx:
                 bmb.validate_safe_path(str(self.tmp / bad))
             self.assertEqual(ctx.exception.code, "INVALID_PARAMS", f"expected reject for {bad}")

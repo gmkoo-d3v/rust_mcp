@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import time
@@ -99,6 +100,15 @@ def _is_reparse_or_symlink(path: Path) -> bool:
         if sys.platform == "win32":
             isjunction = getattr(os.path, "isjunction", None)
             if isjunction is not None and isjunction(str(path)):
+                return True
+            try:
+                meta = os.lstat(str(path))
+            except OSError:
+                meta = None
+            attrs = getattr(meta, "st_file_attributes", 0)
+            if isinstance(attrs, int) and attrs & getattr(
+                stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400
+            ):
                 return True
     except OSError:
         return False
@@ -215,7 +225,9 @@ def validate_safe_path(raw_path: str, allow_addon: bool = False) -> Path:
     target_parts = _root_prefix_parts(resolved)
     allowed = False
     for r in roots:
-        r_abs = Path(os.path.abspath(os.path.realpath(str(r))))
+        r_abs = Path(
+            _strip_verbatim_prefix(os.path.abspath(os.path.realpath(str(r))))
+        )
         r_parts = _root_prefix_parts(r_abs)
         if r_parts and len(target_parts) >= len(r_parts) and target_parts[: len(r_parts)] == r_parts:
             allowed = True

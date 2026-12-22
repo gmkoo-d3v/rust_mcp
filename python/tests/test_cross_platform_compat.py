@@ -490,6 +490,44 @@ class TestSecurityCrossPlatform(unittest.TestCase):
                 resolved = security.validate_safe_path(raw)
                 self.assertEqual(resolved, target)
 
+    def test_windows_verbatim_prefixed_root_is_accepted(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows verbatim prefix semantics")
+        target = self.tmp / "ok.png"
+        os.environ["BLENDER_MCP_ROOTS"] = "\\\\?\\" + str(self.tmp)
+        resolved = security.validate_safe_path(str(target))
+        self.assertEqual(resolved, target)
+
+    def test_windows_reparse_point_attribute_detected_without_isjunction(self):
+        with mock.patch.object(security.sys, "platform", "win32"), \
+             mock.patch.object(security.os.path, "islink", return_value=False), \
+             mock.patch.object(security.os.path, "isjunction", None, create=True), \
+             mock.patch.object(
+                 security.os,
+                 "lstat",
+                 return_value=types.SimpleNamespace(st_file_attributes=0x0400),
+             ):
+            self.assertTrue(security._is_reparse_or_symlink(Path("reparse-point")))
+        with mock.patch.object(security.sys, "platform", "win32"), \
+             mock.patch.object(security.os.path, "islink", return_value=False), \
+             mock.patch.object(security.os.path, "isjunction", None, create=True), \
+             mock.patch.object(
+                 security.os,
+                 "lstat",
+                 return_value=types.SimpleNamespace(st_file_attributes=0),
+             ):
+            self.assertFalse(security._is_reparse_or_symlink(Path("plain-dir")))
+        with mock.patch.object(security.sys, "platform", "win32"), \
+             mock.patch.object(security.os.path, "islink", return_value=False), \
+             mock.patch.object(security.os.path, "isjunction", None, create=True), \
+             mock.patch.object(security.os, "lstat", return_value=types.SimpleNamespace()):
+            self.assertFalse(security._is_reparse_or_symlink(Path("no-attrs")))
+        with mock.patch.object(security.sys, "platform", "win32"), \
+             mock.patch.object(security.os.path, "islink", return_value=False), \
+             mock.patch.object(security.os.path, "isjunction", None, create=True), \
+             mock.patch.object(security.os, "lstat", side_effect=OSError("missing")):
+            self.assertFalse(security._is_reparse_or_symlink(Path("missing")))
+
     def test_windows_drive_relative_paths_resolve_against_cwd_and_reject_outside_root(self):
         if sys.platform != "win32":
             self.skipTest("Windows drive-relative semantics")

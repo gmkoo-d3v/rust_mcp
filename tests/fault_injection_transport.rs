@@ -9,7 +9,7 @@ use blender_mcp::bridge::{BridgeClient, MAX_TCP_LINE_BYTES};
 use blender_mcp::config::{AutoLaunchMode, Config, ErrorCode, InstanceInfo};
 use blender_mcp::session::SessionManager;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::time::Duration;
 
@@ -67,6 +67,46 @@ fn abortive_close(stream: TcpStream) {
             );
         }
     }
+    #[cfg(unix)]
+    {
+        use std::ffi::c_void;
+        use std::os::unix::io::AsRawFd;
+        #[repr(C)]
+        struct Linger {
+            l_onoff: i32,
+            l_linger: i32,
+        }
+        #[cfg(target_os = "linux")]
+        const SOL_SOCKET: i32 = 1;
+        #[cfg(target_os = "linux")]
+        const SO_LINGER: i32 = 13;
+        #[cfg(not(target_os = "linux"))]
+        const SOL_SOCKET: i32 = 0xffff;
+        #[cfg(not(target_os = "linux"))]
+        const SO_LINGER: i32 = 0x0080;
+        extern "C" {
+            fn setsockopt(
+                socket: i32,
+                level: i32,
+                optname: i32,
+                optval: *const c_void,
+                optlen: u32,
+            ) -> i32;
+        }
+        let linger = Linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        unsafe {
+            setsockopt(
+                stream.as_raw_fd(),
+                SOL_SOCKET,
+                SO_LINGER,
+                &linger as *const _ as *const c_void,
+                std::mem::size_of::<Linger>() as u32,
+            );
+        }
+    }
     drop(stream);
 }
 
@@ -83,6 +123,27 @@ fn write_fragmented(stream: &mut TcpStream, data: &[u8], chunk_sizes: &[usize]) 
         ci += 1;
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+#[test]
+fn test_abortive_close_sends_rst_not_fin() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let _ = stream.set_nodelay(true);
+        abortive_close(stream);
+    });
+    let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut buf = [0u8; 16];
+    match client.read(&mut buf) {
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("abortive_close must send RST, got {other:?}"),
+    }
+    handle.join().unwrap();
 }
 
 #[test]

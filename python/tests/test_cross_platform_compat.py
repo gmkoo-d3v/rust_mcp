@@ -555,6 +555,49 @@ class TestSecurityCrossPlatform(unittest.TestCase):
             security.validate_safe_path(str(a))
         self.assertEqual(ctx.exception.code, "INVALID_PARAMS")
 
+    def test_symlinked_parent_relative_dotdot_escape_is_rejected(self):
+        allowed = self.tmp / "allowed"
+        outside_sub = self.tmp / "outside" / "sub"
+        allowed.mkdir()
+        outside_sub.mkdir(parents=True)
+        dir_link = allowed / "dir"
+        os.environ["BLENDER_MCP_ROOTS"] = str(allowed)
+        if sys.platform == "win32":
+            proc = subprocess.run(
+                ["cmd", "/C", "mklink", "/J", str(dir_link), str(outside_sub)],
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode != 0:
+                self.skipTest(f"mklink /J unavailable: {proc.stderr.strip()}")
+            bounce = outside_sub / "bounce"
+            real_is_reparse = security._is_reparse_or_symlink
+            real_readlink = os.readlink
+
+            def fake_is_reparse(p):
+                return p.name == bounce.name or real_is_reparse(p)
+
+            def fake_readlink(p):
+                if Path(p).name == bounce.name:
+                    return "../evil_missing.png"
+                return real_readlink(p)
+
+            try:
+                with mock.patch.object(security, "_is_reparse_or_symlink", side_effect=fake_is_reparse), \
+                     mock.patch.object(security.os, "readlink", side_effect=fake_readlink):
+                    with self.assertRaises(bmb.BridgeError) as ctx:
+                        security.validate_safe_path(str(dir_link / "bounce"))
+                self.assertEqual(ctx.exception.code, "UNAUTHORIZED")
+            finally:
+                os.rmdir(dir_link)
+        else:
+            os.symlink(outside_sub, dir_link)
+            bounce = outside_sub / "bounce"
+            os.symlink("../evil_missing.png", bounce)
+            with self.assertRaises(bmb.BridgeError) as ctx:
+                security.validate_safe_path(str(dir_link / "bounce"))
+            self.assertEqual(ctx.exception.code, "UNAUTHORIZED")
+
     def test_resolved_blend_name_with_trailing_dot_rejected_on_posix(self):
         if sys.platform == "win32":
             self.skipTest("Windows resolved trailing dot is rejected by validate_safe_path")

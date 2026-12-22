@@ -135,9 +135,11 @@ def _resolve_safe_path(path: Path, depth: int = 0) -> Path:
                 redirected = target
             else:
                 parent = cur.parent
-                redirected = (
-                    target if str(parent) in ("", ".") else parent / target
-                )
+                if str(parent) in ("", "."):
+                    redirected = target
+                else:
+                    resolved_parent = _resolve_safe_path(parent, depth + 1)
+                    redirected = resolved_parent / target
             for seg in reversed(tail):
                 redirected = redirected / seg
             redirected = _normalize_lexical(redirected)

@@ -469,6 +469,19 @@ fn canonicalize_preserving_nonexistent(path: &Path) -> Result<PathBuf, McpError>
     canonicalize_preserving_nonexistent_depth(&absolute, 0)
 }
 
+fn resolve_relative_symlink_redirect(
+    parent: &Path,
+    target: &Path,
+    depth: usize,
+) -> Result<PathBuf, McpError> {
+    let base = if parent.as_os_str().is_empty() {
+        PathBuf::new()
+    } else {
+        canonicalize_preserving_nonexistent_depth(parent, depth + 1)?
+    };
+    Ok(base.join(target))
+}
+
 fn canonicalize_preserving_nonexistent_depth(path: &Path, depth: usize) -> Result<PathBuf, McpError> {
     const MAX_LINK_DEPTH: usize = 16;
     if depth > MAX_LINK_DEPTH {
@@ -507,7 +520,11 @@ fn canonicalize_preserving_nonexistent_depth(path: &Path, depth: usize) -> Resul
                 let mut redirected = if target.is_absolute() {
                     target
                 } else {
-                    cur.parent().unwrap_or_else(|| Path::new("")).join(target)
+                    resolve_relative_symlink_redirect(
+                        cur.parent().unwrap_or_else(|| Path::new("")),
+                        &target,
+                        depth,
+                    )?
                 };
                 for seg in tail.into_iter().rev() {
                     redirected.push(seg);
@@ -890,6 +907,68 @@ pub(crate) mod tests {
         let win_spaced =
             root_prefix_components_for(HostOs::Windows, Path::new("/Work/allowed /file.png"));
         assert_eq!(win_spaced, win_plain);
+    }
+
+    fn make_dir_link(link: &Path, target: &Path) {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link).expect("create symlink");
+        }
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link.to_string_lossy(),
+                    &target.to_string_lossy(),
+                ])
+                .output()
+                .expect("run mklink /J");
+            assert!(out.status.success(), "mklink /J failed: {:?}", out);
+        }
+    }
+
+    #[test]
+    fn test_relative_symlink_target_resolves_symlinked_parent_before_lexical_dotdot() {
+        let base = std::env::temp_dir().join(format!(
+            "mcp_cfg_symlink_parent_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let allowed = base.join("allowed");
+        let outside_sub = base.join("outside").join("sub");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&outside_sub).unwrap();
+        let dir_link = allowed.join("dir");
+        make_dir_link(&dir_link, &outside_sub);
+
+        let redirected =
+            resolve_relative_symlink_redirect(&dir_link, Path::new("../evil_missing.png"), 0)
+                .unwrap();
+        let resolved = normalize_lexical_components(&redirected).unwrap();
+        let canonical_base = strip_verbatim_prefix(std::fs::canonicalize(&base).unwrap());
+        let canonical_allowed = strip_verbatim_prefix(std::fs::canonicalize(&allowed).unwrap());
+        let expected = canonical_base.join("outside").join("evil_missing.png");
+        assert_eq!(
+            resolved, expected,
+            "symlinked parent must resolve before lexical '..'"
+        );
+        assert!(
+            !resolved.starts_with(&canonical_allowed),
+            "resolved target escaped allowed root: {:?}",
+            resolved
+        );
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(&dir_link);
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&dir_link);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

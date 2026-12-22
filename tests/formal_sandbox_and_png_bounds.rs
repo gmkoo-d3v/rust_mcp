@@ -536,6 +536,52 @@ fn formal_real_dangling_relative_symlink_parent_traversal_escape_blocked() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn formal_real_symlinked_parent_dangling_relative_symlink_escape_blocked() {
+    use std::os::unix::fs::symlink;
+
+    let base = unique_temp_dir("unix_symlink_parent_escape");
+    let allowed = base.join("allowed");
+    let outside_sub = base.join("outside").join("sub");
+    fs::create_dir_all(&allowed).unwrap();
+    fs::create_dir_all(&outside_sub).unwrap();
+
+    let dir_link = allowed.join("dir");
+    symlink(&outside_sub, &dir_link).expect("create symlinked parent directory");
+    let bounce = outside_sub.join("bounce");
+    symlink(Path::new("../evil_missing.png"), &bounce).expect("create dangling relative symlink");
+    let bounce_blend = outside_sub.join("bounce.blend");
+    symlink(Path::new("../evil_missing.blend"), &bounce_blend)
+        .expect("create dangling relative blend symlink");
+    assert!(!bounce.exists(), "bounce must be dangling");
+
+    let roots = vec![allowed.clone()];
+    for access in [PathAccess::Read, PathAccess::Write] {
+        let candidate = dir_link.join("bounce");
+        let res = validate_path(&candidate, &roots, access);
+        assert!(
+            res.is_err(),
+            "SYMLINKED PARENT ESCAPE in validate_path({access:?}): {res:?}"
+        );
+        assert_eq!(res.unwrap_err().code, ErrorCode::Unauthorized);
+
+        let blend_candidate = dir_link.join("bounce.blend");
+        let bres = validate_blend_path(&blend_candidate, &roots, access);
+        assert!(
+            bres.is_err(),
+            "SYMLINKED PARENT ESCAPE in validate_blend_path({access:?}): {bres:?}"
+        );
+        assert_eq!(bres.unwrap_err().code, ErrorCode::Unauthorized);
+    }
+    assert!(
+        !base.join("outside").join("evil_missing.png").exists(),
+        "no outside target may be created"
+    );
+    let _ = fs::remove_dir_all(&base);
+    eprintln!("formal_real_symlinked_parent_dangling_relative_symlink_escape_blocked: PASS");
+}
+
 #[cfg(windows)]
 #[test]
 fn formal_real_ntfs_dangling_junction_escape_blocked() {

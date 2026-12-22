@@ -115,6 +115,29 @@ impl SessionManager {
     }
 
     pub fn try_reuse_existing_instance(&mut self) -> Result<bool, McpError> {
+        if self.active_port == 0 {
+            let info = match InstanceInfo::read_from_path(&self.cfg.instance_file) {
+                Ok(info) => info,
+                Err(e) if e.code == ErrorCode::NotFound => return Ok(false),
+                Err(e) => return Err(e),
+            };
+            let token = self
+                .cfg
+                .token_override
+                .clone()
+                .unwrap_or_else(|| info.token.clone());
+            return match BridgeClient::probe_hello(&self.active_host, info.port, &token, 800) {
+                Ok(hello) => {
+                    self.active_port = info.port;
+                    self.record_hello(token, &hello);
+                    Ok(true)
+                }
+                Err(e) if e.code == ErrorCode::IoError || e.code == ErrorCode::Timeout => {
+                    Ok(false)
+                }
+                Err(e) => Err(e),
+            };
+        }
         let token = match self.resolve_token() {
             Ok(t) => t,
             Err(e) if e.code == ErrorCode::NotFound => return Ok(false),
@@ -235,26 +258,42 @@ impl SessionManager {
                 }
             }
 
-            let candidate_token = if let Some(tok) = &self.cfg.token_override {
-                Some(tok.clone())
-            } else if let Ok(info) = InstanceInfo::read_from_path(&self.cfg.instance_file) {
-                if info.port == self.active_port
-                    && expected_pid.map(|p| p == info.pid).unwrap_or(true)
-                {
-                    Some(info.token)
-                } else {
-                    None
+            let info = InstanceInfo::read_from_path(&self.cfg.instance_file).ok();
+            let mut probe_port = self.active_port;
+            let candidate_token = if self.active_port == 0 {
+                match &info {
+                    Some(info) if expected_pid.map(|p| p == info.pid).unwrap_or(true) => {
+                        probe_port = info.port;
+                        Some(
+                            self.cfg
+                                .token_override
+                                .clone()
+                                .unwrap_or_else(|| info.token.clone()),
+                        )
+                    }
+                    _ => None,
                 }
+            } else if let Some(tok) = &self.cfg.token_override {
+                Some(tok.clone())
             } else {
-                None
+                match &info {
+                    Some(info)
+                        if info.port == self.active_port
+                            && expected_pid.map(|p| p == info.pid).unwrap_or(true) =>
+                    {
+                        Some(info.token.clone())
+                    }
+                    _ => None,
+                }
             };
 
             if let Some(tok) = candidate_token {
                 if let Ok(hello) =
-                    BridgeClient::probe_hello(&self.active_host, self.active_port, &tok, 1000)
+                    BridgeClient::probe_hello(&self.active_host, probe_port, &tok, 1000)
                 {
                     let pid = hello.get("pid").and_then(|v| v.as_u64()).map(|n| n as u32);
                     if expected_pid.is_none() || pid == expected_pid {
+                        self.active_port = probe_port;
                         self.record_hello(tok, &hello);
                         return Ok(hello);
                     }
@@ -749,6 +788,151 @@ mod tests {
             expected.push(part);
         }
         assert_eq!(target, expected);
+    }
+
+    #[test]
+    fn test_poll_ready_adopts_ephemeral_port_from_instance_json() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let token = "tok_ephemeral_poll_0123456789abcdef";
+        let srv = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut writer = stream;
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let req: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(req["params"]["token"].as_str(), Some(token));
+            writeln!(
+                writer,
+                "{}",
+                json!({
+                    "id": req["id"],
+                    "ok": true,
+                    "result": {
+                        "protocol_version": 1,
+                        "blender_version": "5.2.2",
+                        "pid": 4242,
+                        "mode": "headless",
+                        "active_sync_cmd": null,
+                        "last_completed_id": null,
+                        "active_job": null
+                    }
+                })
+            )
+            .unwrap();
+            writer.flush().unwrap();
+        });
+
+        let root = std::env::temp_dir().join(format!(
+            "mcp_port0_poll_{}_{}",
+            std::process::id(),
+            port
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = root.join("instance.json");
+        std::fs::write(
+            &inst,
+            json!({"port": port, "token": token, "pid": 4242, "started": 1}).to_string(),
+        )
+        .unwrap();
+
+        let mut cfg = Config::from_lookup(|_| None);
+        cfg.port = 0;
+        cfg.instance_file = inst;
+        cfg.token_override = None;
+        cfg.auto_launch = AutoLaunchMode::None;
+        let mut mgr = SessionManager::new(cfg);
+        let hello = mgr
+            .poll_ready(Duration::from_secs(2), None, None)
+            .expect("poll_ready must adopt the ephemeral port from instance.json");
+        assert_eq!(hello["pid"], 4242);
+        assert_eq!(mgr.active_port, port);
+        assert_eq!(mgr.active_token.as_deref(), Some(token));
+        srv.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_try_reuse_existing_instance_adopts_ephemeral_port() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let token = "tok_ephemeral_reuse_0123456789abcdef";
+        let srv = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut writer = stream;
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        let req: Value = serde_json::from_str(line.trim()).unwrap();
+                        writeln!(
+                            writer,
+                            "{}",
+                            json!({
+                                "id": req["id"],
+                                "ok": true,
+                                "result": {
+                                    "protocol_version": 1,
+                                    "blender_version": "5.2.2",
+                                    "pid": 4242,
+                                    "mode": "headless",
+                                    "active_sync_cmd": null,
+                                    "last_completed_id": null,
+                                    "active_job": null
+                                }
+                            })
+                        )
+                        .unwrap();
+                        writer.flush().unwrap();
+                        return;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!(
+            "mcp_port0_reuse_{}_{}",
+            std::process::id(),
+            port
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = root.join("instance.json");
+        std::fs::write(
+            &inst,
+            json!({"port": port, "token": token, "pid": 4242, "started": 1}).to_string(),
+        )
+        .unwrap();
+
+        let mut cfg = Config::from_lookup(|_| None);
+        cfg.port = 0;
+        cfg.instance_file = inst;
+        cfg.token_override = None;
+        cfg.auto_launch = AutoLaunchMode::None;
+        let mut mgr = SessionManager::new(cfg);
+        assert!(
+            mgr.try_reuse_existing_instance().unwrap(),
+            "port 0 must reuse the bridge advertised in instance.json"
+        );
+        assert_eq!(mgr.active_port, port);
+        assert_eq!(mgr.active_token.as_deref(), Some(token));
+        srv.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

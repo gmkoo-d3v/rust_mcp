@@ -114,13 +114,42 @@ impl SessionManager {
         self.resolve_token_for(&self.active_host, self.active_port)
     }
 
+    fn reset_ephemeral_port_if_configured(&mut self) {
+        if self.cfg.port == 0 && self.active_host.eq_ignore_ascii_case(&self.cfg.host) {
+            self.active_port = 0;
+        }
+    }
+
+    fn ensure_ephemeral_host_allowed(&self) -> Result<(), McpError> {
+        if self.active_port == 0 && !self.active_host.eq_ignore_ascii_case(&self.cfg.host) {
+            return Err(McpError::new(
+                ErrorCode::Unauthorized,
+                format!(
+                    "Refusing ephemeral port auto-discovery on host '{}' (configured local host is '{}')",
+                    self.active_host, self.cfg.host
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn try_reuse_existing_instance(&mut self) -> Result<bool, McpError> {
         if self.active_port == 0 {
+            self.ensure_ephemeral_host_allowed()?;
             let info = match InstanceInfo::read_from_path(&self.cfg.instance_file) {
                 Ok(info) => info,
                 Err(e) if e.code == ErrorCode::NotFound => return Ok(false),
                 Err(e) => return Err(e),
             };
+            if info.port == 0 {
+                return Err(McpError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "instance.json advertises invalid port 0: {}",
+                        self.cfg.instance_file.display()
+                    ),
+                ));
+            }
             let token = self
                 .cfg
                 .token_override
@@ -168,6 +197,7 @@ impl SessionManager {
         }
 
         self.active_token = None;
+        self.reset_ephemeral_port_if_configured();
         if self.try_reuse_existing_instance()? {
             return Ok(());
         }
@@ -247,6 +277,7 @@ impl SessionManager {
         expected_pid: Option<u32>,
         mut watched_child: Option<&mut Child>,
     ) -> Result<Value, McpError> {
+        self.ensure_ephemeral_host_allowed()?;
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             if let Some(child) = watched_child.as_deref_mut() {
@@ -259,6 +290,19 @@ impl SessionManager {
             }
 
             let info = InstanceInfo::read_from_path(&self.cfg.instance_file).ok();
+            if self.active_port == 0 {
+                if let Some(info) = &info {
+                    if info.port == 0 {
+                        return Err(McpError::new(
+                            ErrorCode::NotFound,
+                            format!(
+                                "instance.json advertises invalid port 0: {}",
+                                self.cfg.instance_file.display()
+                            ),
+                        ));
+                    }
+                }
+            }
             let mut probe_port = self.active_port;
             let candidate_token = if self.active_port == 0 {
                 match &info {
@@ -400,12 +444,13 @@ impl SessionManager {
         )?;
 
         let startup_timeout = Duration::from_millis(self.cfg.startup_timeout_ms);
+        let expected_pid = if is_direct_exe { Some(child.id()) } else { None };
         let watched = if is_direct_exe {
             Some(&mut child)
         } else {
             None
         };
-        let hello = match self.poll_ready(startup_timeout, None, watched) {
+        let hello = match self.poll_ready(startup_timeout, expected_pid, watched) {
             Ok(h) => h,
             Err(e) => {
                 if is_direct_exe {
@@ -530,6 +575,7 @@ impl SessionManager {
                 }
                 Err(_) => {
                     self.active_token = None;
+                    self.reset_ephemeral_port_if_configured();
                 }
             }
         }
@@ -576,7 +622,32 @@ impl SessionManager {
                     ));
                 }
                 let cand_port = match params.get("port") {
-                    None => self.active_port,
+                    None => {
+                        if self.active_port != 0 {
+                            self.active_port
+                        } else {
+                            if !cand_host.eq_ignore_ascii_case(&self.cfg.host) {
+                                return Err(McpError::new(
+                                    ErrorCode::Unauthorized,
+                                    format!(
+                                        "Explicit 'port' is required when connecting to host '{}' (configured local host is '{}')",
+                                        cand_host, self.cfg.host
+                                    ),
+                                ));
+                            }
+                            let info = InstanceInfo::read_from_path(&self.cfg.instance_file)?;
+                            if info.port == 0 {
+                                return Err(McpError::new(
+                                    ErrorCode::NotFound,
+                                    format!(
+                                        "instance.json advertises invalid port 0: {}",
+                                        self.cfg.instance_file.display()
+                                    ),
+                                ));
+                            }
+                            info.port
+                        }
+                    }
                     Some(v) => v
                         .as_i64()
                         .and_then(|n| u16::try_from(n).ok())
@@ -730,6 +801,7 @@ impl SessionManager {
         }
         self.connected_pid = None;
         self.connected_mode = None;
+        self.reset_ephemeral_port_if_configured();
         Ok(json!({
             "shutdown": true,
             "bridge_acknowledged": requested_bridge_stop
@@ -1310,5 +1382,454 @@ mod tests {
             !gui_touched.load(Ordering::SeqCst),
             "cleanup_on_exit must never send shutdown to a switched user GUI bridge"
         );
+    }
+
+    struct MockBridge {
+        port: u16,
+        token: &'static str,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MockBridge {
+        fn start(pid: u32, mode: &'static str, token: &'static str) -> Self {
+            use std::io::{BufRead, BufReader, Write};
+            use std::net::TcpListener;
+            use std::sync::{
+                atomic::{AtomicBool, AtomicUsize, Ordering},
+                Arc,
+            };
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_srv = Arc::clone(&stop);
+            let connections = Arc::new(AtomicUsize::new(0));
+            let connections_srv = Arc::clone(&connections);
+            let handle = std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(15);
+                while !stop_srv.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            connections_srv.fetch_add(1, Ordering::SeqCst);
+                            let mut reader = BufReader::new(stream.try_clone().unwrap());
+                            loop {
+                                let mut line = String::new();
+                                match reader.read_line(&mut line) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(_) => {}
+                                }
+                                let req: Value = match serde_json::from_str(line.trim()) {
+                                    Ok(v) => v,
+                                    Err(_) => break,
+                                };
+                                let cmd = req["command"].as_str().unwrap_or("");
+                                if cmd == "hello" {
+                                    assert_eq!(req["params"]["token"].as_str(), Some(token));
+                                }
+                                let resp = match cmd {
+                                    "hello" => json!({
+                                        "id": req["id"],
+                                        "ok": true,
+                                        "result": {
+                                            "protocol_version": 1,
+                                            "blender_version": "5.2.2",
+                                            "pid": pid,
+                                            "mode": mode,
+                                            "active_sync_cmd": null,
+                                            "last_completed_id": null,
+                                            "active_job": null
+                                        }
+                                    }),
+                                    "status" => json!({
+                                        "id": req["id"],
+                                        "ok": true,
+                                        "result": {"active_sync_cmd": null}
+                                    }),
+                                    "shutdown" => json!({
+                                        "id": req["id"],
+                                        "ok": true,
+                                        "result": {"shutting_down": true}
+                                    }),
+                                    _ => json!({
+                                        "id": req["id"],
+                                        "ok": false,
+                                        "error": {"code": "UNSUPPORTED", "message": cmd}
+                                    }),
+                                };
+                                if writeln!(stream, "{}", resp).is_err() {
+                                    break;
+                                }
+                                let _ = stream.flush();
+                                if cmd == "shutdown" {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                port,
+                token,
+                stop,
+                connections,
+                handle: Some(handle),
+            }
+        }
+
+        fn connections(&self) -> usize {
+            self.connections
+                .load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn stop_and_join(&mut self) {
+            self.stop
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    impl Drop for MockBridge {
+        fn drop(&mut self) {
+            self.stop_and_join();
+        }
+    }
+
+    fn write_instance_file(path: &Path, port: u16, token: &str, pid: u32) {
+        std::fs::write(
+            path,
+            json!({"port": port, "token": token, "pid": pid, "started": 1}).to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_ephemeral_port_resets_on_shutdown_and_reconnect_adopts_new_port() {
+        let root = std::env::temp_dir().join(format!(
+            "mcp_port0_shutdown_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = root.join("instance.json");
+
+        let mut b1 = MockBridge::start(424242, "headless", "tok_ephemeral_shutdown_1");
+        write_instance_file(&inst, b1.port, b1.token, 424242);
+        let mut cfg = Config::from_lookup(|_| None);
+        cfg.port = 0;
+        cfg.instance_file = inst.clone();
+        cfg.token_override = None;
+        cfg.auto_launch = AutoLaunchMode::None;
+        let mut mgr = SessionManager::new(cfg);
+        assert!(mgr.try_reuse_existing_instance().unwrap());
+        assert_eq!(mgr.active_port, b1.port);
+
+        let res = mgr.shutdown().unwrap();
+        assert_eq!(res["bridge_acknowledged"], true);
+        assert_eq!(
+            mgr.active_port, 0,
+            "shutdown must reset ephemeral active_port to 0"
+        );
+        let cmd = mgr.build_bridge_command(Path::new("blender"), true, false, None);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let idx = args.iter().position(|a| a == "--port").expect("--port arg");
+        assert_eq!(
+            args[idx + 1],
+            "0",
+            "relaunch must pass --port 0, got args {:?}",
+            args
+        );
+
+        let mut b2 = MockBridge::start(434343, "headless", "tok_ephemeral_shutdown_2");
+        write_instance_file(&inst, b2.port, b2.token, 434343);
+        assert!(mgr.try_reuse_existing_instance().unwrap());
+        assert_eq!(mgr.active_port, b2.port);
+        assert_eq!(mgr.active_token.as_deref(), Some(b2.token));
+        b1.stop_and_join();
+        b2.stop_and_join();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_ephemeral_port_resets_when_probe_fails_and_reconnect_adopts_new_port() {
+        let root = std::env::temp_dir().join(format!(
+            "mcp_port0_reconnect_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = root.join("instance.json");
+
+        let mut b1 = MockBridge::start(424242, "headless", "tok_ephemeral_reconnect_1");
+        write_instance_file(&inst, b1.port, b1.token, 424242);
+        let mut cfg = Config::from_lookup(|_| None);
+        cfg.port = 0;
+        cfg.instance_file = inst.clone();
+        cfg.token_override = None;
+        cfg.auto_launch = AutoLaunchMode::None;
+        let mut mgr = SessionManager::new(cfg);
+        assert!(mgr.try_reuse_existing_instance().unwrap());
+        assert_eq!(mgr.active_port, b1.port);
+        b1.stop_and_join();
+
+        let mut b2 = MockBridge::start(434343, "headless", "tok_ephemeral_reconnect_2");
+        write_instance_file(&inst, b2.port, b2.token, 434343);
+        mgr.ensure_connected()
+            .expect("ensure_connected must reset ephemeral port and adopt the new instance");
+        assert_eq!(mgr.active_port, b2.port);
+        assert_eq!(mgr.active_token.as_deref(), Some(b2.token));
+        b2.stop_and_join();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_ephemeral_port_resets_when_status_probe_fails() {
+        let root = std::env::temp_dir().join(format!(
+            "mcp_port0_status_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = root.join("instance.json");
+
+        let mut b1 = MockBridge::start(424242, "headless", "tok_ephemeral_status_1");
+        write_instance_file(&inst, b1.port, b1.token, 424242);
+        let mut cfg = Config::from_lookup(|_| None);
+        cfg.port = 0;
+        cfg.instance_file = inst.clone();
+        cfg.token_override = None;
+        cfg.auto_launch = AutoLaunchMode::None;
+        let mut mgr = SessionManager::new(cfg);
+        assert!(mgr.try_reuse_existing_instance().unwrap());
+        assert_eq!(mgr.active_port, b1.port);
+        b1.stop_and_join();
+
+        let payload = mgr.status_payload().unwrap();
+        assert_eq!(payload["connected"], false);
+        assert_eq!(
+            payload["port"], 0,
+            "status failure must reset ephemeral active_port to 0"
+        );
+        assert_eq!(mgr.active_port, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_ephemeral_port_reuse_and_poll_ready_reject_cross_host_without_local_token() {
+        let mut b = MockBridge::start(424242, "headless", "tok_cross_host_local");
+        let root = std::env::temp_dir().join(format!(
+            "mcp_port0_cross_host_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = root.join("instance.json");
+        write_instance_file(&inst, b.port, b.token, 424242);
+
+        let mut cfg = Config::from_lookup(|_| None);
+        cfg.host = "127.0.0.1".to_string();
+        cfg.port = 0;
+        cfg.instance_file = inst.clone();
+        cfg.token_override = Some("tok_cross_host_local".to_string());
+        cfg.auto_launch = AutoLaunchMode::None;
+        let mut mgr = SessionManager::new(cfg);
+        mgr.active_host = "localhost".to_string();
+
+        let err = mgr.try_reuse_existing_instance().unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unauthorized);
+        let err = mgr
+            .poll_ready(Duration::from_millis(250), None, None)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unauthorized);
+        assert_eq!(
+            b.connections(),
+            0,
+            "cross-host ephemeral discovery must never probe or send the local token"
+        );
+        b.stop_and_join();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_ephemeral_port_rejects_zero_port_instance() {
+        let root = std::env::temp_dir().join(format!(
+            "mcp_port0_zero_instance_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = root.join("instance.json");
+        write_instance_file(&inst, 0, "tok_zero_instance", 424242);
+
+        let mut cfg = Config::from_lookup(|_| None);
+        cfg.port = 0;
+        cfg.instance_file = inst;
+        cfg.token_override = None;
+        cfg.auto_launch = AutoLaunchMode::None;
+        let mut mgr = SessionManager::new(cfg);
+        let err = mgr.try_reuse_existing_instance().unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        assert_eq!(mgr.active_port, 0);
+        let err = mgr
+            .poll_ready(Duration::from_millis(250), None, None)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_connect_omitted_port_discovers_ephemeral_port_from_instance_json() {
+        let root = std::env::temp_dir().join(format!(
+            "mcp_port0_connect_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = root.join("instance.json");
+        let mut b = MockBridge::start(424242, "gui", "tok_connect_discover");
+        write_instance_file(&inst, b.port, b.token, 424242);
+
+        let mut cfg = Config::from_lookup(|_| None);
+        cfg.host = "127.0.0.1".to_string();
+        cfg.port = 0;
+        cfg.instance_file = inst.clone();
+        cfg.token_override = None;
+        cfg.auto_launch = AutoLaunchMode::None;
+        let mut mgr = SessionManager::new(cfg);
+        let res = mgr
+            .handle_session_tool(&json!({"action": "connect"}))
+            .unwrap();
+        assert_eq!(res["connected"], true);
+        assert_eq!(res["port"], b.port);
+        assert_eq!(mgr.active_port, b.port);
+        assert_eq!(mgr.active_token.as_deref(), Some(b.token));
+        b.stop_and_join();
+
+        let mut cfg_missing = Config::from_lookup(|_| None);
+        cfg_missing.port = 0;
+        cfg_missing.instance_file = root.join("missing.json");
+        cfg_missing.auto_launch = AutoLaunchMode::None;
+        let mut mgr_missing = SessionManager::new(cfg_missing);
+        let err = mgr_missing
+            .handle_session_tool(&json!({"action": "connect"}))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+
+        let zero_inst = root.join("zero.json");
+        write_instance_file(&zero_inst, 0, "tok_zero_connect", 424242);
+        let mut cfg_zero = Config::from_lookup(|_| None);
+        cfg_zero.port = 0;
+        cfg_zero.instance_file = zero_inst;
+        cfg_zero.auto_launch = AutoLaunchMode::None;
+        let mut mgr_zero = SessionManager::new(cfg_zero);
+        let err = mgr_zero
+            .handle_session_tool(&json!({"action": "connect"}))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_launch_gui_direct_exe_does_not_adopt_unrelated_bridge() {
+        let mut b = MockBridge::start(424242, "gui", "tok_unrelated_gui");
+        let root = std::env::temp_dir().join(format!(
+            "mcp_gui_pid_filter_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = root.join("instance.json");
+        let fake = if cfg!(windows) {
+            let path = root.join("fake_blender.cmd");
+            std::fs::write(&path, "@echo off\r\nping -n 2 127.0.0.1 >nul\r\n").unwrap();
+            path
+        } else {
+            let path = root.join("fake_blender.sh");
+            std::fs::write(&path, "#!/bin/sh\nsleep 2\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut perms = std::fs::metadata(&path).unwrap().permissions();
+                perms.set_mode(0o755);
+                std::fs::set_permissions(&path, perms).unwrap();
+            }
+            path
+        };
+        let mut cfg = Config::from_lookup(|_| None);
+        cfg.port = 0;
+        cfg.host = "127.0.0.1".to_string();
+        cfg.instance_file = inst.clone();
+        cfg.token_override = None;
+        cfg.auto_launch = AutoLaunchMode::Gui;
+        cfg.startup_timeout_ms = 300;
+        cfg.blender_executable = fake;
+        cfg.blender_launcher = None;
+        cfg.bridge_script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("python")
+            .join("blender_mcp_bridge.py");
+        let mut mgr = SessionManager::new(cfg);
+        let inst_for_thread = inst.clone();
+        let port = b.port;
+        let token = b.token.to_string();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            write_instance_file(&inst_for_thread, port, &token, 424242);
+        });
+        let err = mgr.launch_gui(false).unwrap_err();
+        writer.join().unwrap();
+        assert_eq!(
+            err.code,
+            ErrorCode::Timeout,
+            "direct-exe launch_gui must only adopt its own child pid, got {:?}",
+            err
+        );
+        assert_eq!(mgr.active_port, 0);
+        assert_eq!(
+            b.connections(),
+            0,
+            "launch_gui must not probe an unrelated bridge with mismatched pid"
+        );
+        b.stop_and_join();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

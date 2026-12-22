@@ -57,15 +57,21 @@ fn abortive_close(stream: TcpStream) {
             l_onoff: 1,
             l_linger: 0,
         };
-        unsafe {
+        let rc = unsafe {
             setsockopt(
                 stream.as_raw_socket() as usize,
                 0xffff,
                 0x0080,
                 &linger as *const _ as *const i8,
                 std::mem::size_of::<Linger>() as i32,
-            );
-        }
+            )
+        };
+        assert_eq!(
+            rc,
+            0,
+            "setsockopt(SO_LINGER) failed: {}",
+            std::io::Error::last_os_error()
+        );
     }
     #[cfg(unix)]
     {
@@ -97,15 +103,21 @@ fn abortive_close(stream: TcpStream) {
             l_onoff: 1,
             l_linger: 0,
         };
-        unsafe {
+        let rc = unsafe {
             setsockopt(
                 stream.as_raw_fd(),
                 SOL_SOCKET,
                 SO_LINGER,
                 &linger as *const _ as *const c_void,
                 std::mem::size_of::<Linger>() as u32,
-            );
-        }
+            )
+        };
+        assert_eq!(
+            rc,
+            0,
+            "setsockopt(SO_LINGER) failed: {}",
+            std::io::Error::last_os_error()
+        );
     }
     drop(stream);
 }

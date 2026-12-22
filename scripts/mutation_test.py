@@ -1587,9 +1587,13 @@ MUTANTS = [
         "id": "rust_session_try_reuse_ephemeral_port",
         "file": "src/session.rs",
         "find": """    pub fn try_reuse_existing_instance(&mut self) -> Result<bool, McpError> {
-        if self.active_port == 0 {""",
+        if self.active_port == 0 {
+            return self.discover_ephemeral_instance();
+        }""",
         "replace": """    pub fn try_reuse_existing_instance(&mut self) -> Result<bool, McpError> {
-        if false && self.active_port == 0 {""",
+        if self.active_port == 0 {
+            return Ok(false);
+        }""",
         "runner": {"kind": "rust", "test": "test_try_reuse_existing_instance_adopts_ephemeral_port"},
         "description": "try_reuse_existing_instance adopts ephemeral port from instance.json",
     },

@@ -264,7 +264,7 @@ pub fn is_system_font_dir(path: &Path) -> bool {
         .filter(|component| !component.is_empty())
         .collect();
     let components = match components.as_slice() {
-        ["?", rest @ ..] => rest,
+        ["?", rest @ ..] | [".", rest @ ..] => rest,
         _ => &components[..],
     };
     if has_component_prefix(components, &["system", "library", "fonts"])
@@ -694,6 +694,18 @@ mod tests {
             "/System/Library/FontsOld",
         ] {
             assert!(!is_system_font_dir(Path::new(dir)), "{dir}");
+        }
+    }
+
+    #[test]
+    fn test_system_font_dirs_accept_win32_device_prefixes() {
+        for font_dir in [
+            r"\\.\C:\Windows\Fonts",
+            "//./C:/Windows/Fonts",
+            r"\\?\C:\Windows\Fonts",
+            "//?/C:/Windows/Fonts",
+        ] {
+            assert!(is_system_font_dir(Path::new(font_dir)), "{font_dir}");
         }
     }
 

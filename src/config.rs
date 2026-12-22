@@ -454,7 +454,19 @@ fn normalize_lexical_components(path: &Path) -> Result<PathBuf, McpError> {
 }
 
 fn canonicalize_preserving_nonexistent(path: &Path) -> Result<PathBuf, McpError> {
-    canonicalize_preserving_nonexistent_depth(path, 0)
+    let absolute = if path.is_relative() {
+        std::env::current_dir()
+            .map_err(|e| {
+                McpError::new(
+                    ErrorCode::IoError,
+                    format!("Cannot resolve relative path '{}': {}", path.display(), e),
+                )
+            })?
+            .join(path)
+    } else {
+        path.to_path_buf()
+    };
+    canonicalize_preserving_nonexistent_depth(&absolute, 0)
 }
 
 fn canonicalize_preserving_nonexistent_depth(path: &Path, depth: usize) -> Result<PathBuf, McpError> {
@@ -1229,6 +1241,35 @@ pub(crate) mod tests {
         .unwrap_err();
         assert_eq!(addons.code, ErrorCode::Unauthorized);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_relative_nonexistent_root_resolves_absolute_without_duplication() {
+        let cwd = std::env::current_dir().unwrap();
+        let rel = format!("mcp_cfg_rel_missing_{}", std::process::id());
+        let _ = std::fs::remove_dir_all(cwd.join(&rel));
+        let roots = vec![PathBuf::from(&rel)];
+        let canonical_cwd = strip_verbatim_prefix(std::fs::canonicalize(&cwd).unwrap());
+        let expected = canonical_cwd.join(&rel).join("file.png");
+
+        let direct = canonicalize_preserving_nonexistent(Path::new(&rel)).unwrap();
+        assert_eq!(direct, canonical_cwd.join(&rel));
+
+        let absolute_target = cwd.join(&rel).join("file.png");
+        let resolved = validate_path(&absolute_target, &roots, PathAccess::Write).unwrap();
+        assert_eq!(resolved, expected);
+
+        let relative_target = validate_path(
+            &Path::new(&rel).join("file.png"),
+            &roots,
+            PathAccess::Write,
+        )
+        .unwrap();
+        assert_eq!(
+            relative_target,
+            canonical_cwd.join(&rel).join(&rel).join("file.png")
+        );
+        let _ = std::fs::remove_dir_all(cwd.join(&rel));
     }
 
     #[test]

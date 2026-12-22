@@ -1630,26 +1630,26 @@ MUTANTS = [
     {
         "id": "rust_session_ephemeral_zero_port_guard",
         "file": "src/session.rs",
-        "find": """            if info.port == 0 {
-                return Err(McpError::new(
-                    ErrorCode::NotFound,
-                    format!(
-                        "instance.json advertises invalid port 0: {}",
-                        self.cfg.instance_file.display()
-                    ),
-                ));
-            }
-            let token = self""",
-        "replace": """            if false && info.port == 0 {
-                return Err(McpError::new(
-                    ErrorCode::NotFound,
-                    format!(
-                        "instance.json advertises invalid port 0: {}",
-                        self.cfg.instance_file.display()
-                    ),
-                ));
-            }
-            let token = self""",
+        "find": """        if info.port == 0 {
+            return Err(McpError::new(
+                ErrorCode::NotFound,
+                format!(
+                    "instance.json advertises invalid port 0: {}",
+                    self.cfg.instance_file.display()
+                ),
+            ));
+        }
+        let token = self""",
+        "replace": """        if false && info.port == 0 {
+            return Err(McpError::new(
+                ErrorCode::NotFound,
+                format!(
+                    "instance.json advertises invalid port 0: {}",
+                    self.cfg.instance_file.display()
+                ),
+            ));
+        }
+        let token = self""",
         "runner": {"kind": "rust", "test": "test_ephemeral_port_rejects_zero_port_instance"},
         "description": "instance.json port 0 rejected during ephemeral reuse",
     },
@@ -1680,6 +1680,30 @@ MUTANTS = [
                             self.active_port""",
         "runner": {"kind": "rust", "test": "test_connect_omitted_port_discovers_ephemeral_port_from_instance_json"},
         "description": "connect with omitted port discovers ephemeral port from instance.json",
+    },
+    {
+        "id": "rust_session_try_reuse_dead_ephemeral_recovery",
+        "file": "src/session.rs",
+        "find": """        if !stale_ephemeral {
+            return Ok(false);
+        }
+        self.active_token = None;
+        self.reset_ephemeral_port_if_configured();
+        self.discover_ephemeral_instance()""",
+        "replace": """        if !stale_ephemeral {
+            return Ok(false);
+        }
+        Ok(false)""",
+        "runner": {"kind": "rust", "test": "test_try_reuse_resets_dead_ephemeral_port_and_discovers_replacement_or_zero"},
+        "description": "try_reuse resets a dead ephemeral port and discovers the replacement",
+    },
+    {
+        "id": "rust_session_connect_dead_ephemeral_recovery",
+        "file": "src/session.rs",
+        "find": "                        if self.active_port != 0 && !ephemeral_local_omitted {",
+        "replace": "                        if self.active_port != 0 {",
+        "runner": {"kind": "rust", "test": "test_connect_omitted_port_recovers_from_dead_ephemeral_port"},
+        "description": "connect with omitted port recovers from a dead ephemeral port",
     },
     {
         "id": "rust_config_symlink_parent_canonicalization",

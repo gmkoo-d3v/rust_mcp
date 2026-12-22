@@ -133,53 +133,69 @@ impl SessionManager {
         Ok(())
     }
 
-    pub fn try_reuse_existing_instance(&mut self) -> Result<bool, McpError> {
-        if self.active_port == 0 {
-            self.ensure_ephemeral_host_allowed()?;
-            let info = match InstanceInfo::read_from_path(&self.cfg.instance_file) {
-                Ok(info) => info,
-                Err(e) if e.code == ErrorCode::NotFound => return Ok(false),
-                Err(e) => return Err(e),
-            };
-            if info.port == 0 {
-                return Err(McpError::new(
-                    ErrorCode::NotFound,
-                    format!(
-                        "instance.json advertises invalid port 0: {}",
-                        self.cfg.instance_file.display()
-                    ),
-                ));
-            }
-            let token = self
-                .cfg
-                .token_override
-                .clone()
-                .unwrap_or_else(|| info.token.clone());
-            return match BridgeClient::probe_hello(&self.active_host, info.port, &token, 800) {
-                Ok(hello) => {
-                    self.active_port = info.port;
-                    self.record_hello(token, &hello);
-                    Ok(true)
-                }
-                Err(e) if e.code == ErrorCode::IoError || e.code == ErrorCode::Timeout => {
-                    Ok(false)
-                }
-                Err(e) => Err(e),
-            };
-        }
-        let token = match self.resolve_token() {
-            Ok(t) => t,
+    fn discover_ephemeral_instance(&mut self) -> Result<bool, McpError> {
+        self.ensure_ephemeral_host_allowed()?;
+        let info = match InstanceInfo::read_from_path(&self.cfg.instance_file) {
+            Ok(info) => info,
             Err(e) if e.code == ErrorCode::NotFound => return Ok(false),
             Err(e) => return Err(e),
         };
-        match BridgeClient::probe_hello(&self.active_host, self.active_port, &token, 800) {
+        if info.port == 0 {
+            return Err(McpError::new(
+                ErrorCode::NotFound,
+                format!(
+                    "instance.json advertises invalid port 0: {}",
+                    self.cfg.instance_file.display()
+                ),
+            ));
+        }
+        let token = self
+            .cfg
+            .token_override
+            .clone()
+            .unwrap_or_else(|| info.token.clone());
+        match BridgeClient::probe_hello(&self.active_host, info.port, &token, 800) {
             Ok(hello) => {
+                self.active_port = info.port;
                 self.record_hello(token, &hello);
                 Ok(true)
             }
             Err(e) if e.code == ErrorCode::IoError || e.code == ErrorCode::Timeout => Ok(false),
             Err(e) => Err(e),
         }
+    }
+
+    pub fn try_reuse_existing_instance(&mut self) -> Result<bool, McpError> {
+        if self.active_port == 0 {
+            return self.discover_ephemeral_instance();
+        }
+        let stale_ephemeral = match self.resolve_token() {
+            Ok(token) => match BridgeClient::probe_hello(
+                &self.active_host,
+                self.active_port,
+                &token,
+                800,
+            ) {
+                Ok(hello) => {
+                    self.record_hello(token, &hello);
+                    return Ok(true);
+                }
+                Err(e) if e.code == ErrorCode::IoError || e.code == ErrorCode::Timeout => {
+                    self.cfg.port == 0 && self.active_host.eq_ignore_ascii_case(&self.cfg.host)
+                }
+                Err(e) => return Err(e),
+            },
+            Err(e) if e.code == ErrorCode::NotFound => {
+                self.cfg.port == 0 && self.active_host.eq_ignore_ascii_case(&self.cfg.host)
+            }
+            Err(e) => return Err(e),
+        };
+        if !stale_ephemeral {
+            return Ok(false);
+        }
+        self.active_token = None;
+        self.reset_ephemeral_port_if_configured();
+        self.discover_ephemeral_instance()
     }
 
     pub fn ensure_connected(&mut self) -> Result<(), McpError> {
@@ -621,11 +637,20 @@ impl SessionManager {
                         ),
                     ));
                 }
+                let ephemeral_local_omitted = params.get("port").is_none()
+                    && self.cfg.port == 0
+                    && cand_host.eq_ignore_ascii_case(&self.cfg.host);
                 let cand_port = match params.get("port") {
                     None => {
-                        if self.active_port != 0 {
+                        if self.active_port != 0 && !ephemeral_local_omitted {
                             self.active_port
                         } else {
+                            if ephemeral_local_omitted
+                                && self.active_host.eq_ignore_ascii_case(&cand_host)
+                            {
+                                self.active_token = None;
+                                self.reset_ephemeral_port_if_configured();
+                            }
                             if !cand_host.eq_ignore_ascii_case(&self.cfg.host) {
                                 return Err(McpError::new(
                                     ErrorCode::Unauthorized,
@@ -1706,6 +1731,117 @@ mod tests {
             .poll_ready(Duration::from_millis(250), None, None)
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_try_reuse_resets_dead_ephemeral_port_and_discovers_replacement_or_zero() {
+        let root = std::env::temp_dir().join(format!(
+            "mcp_port0_dead_ephemeral_reuse_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = root.join("instance.json");
+
+        let mut b1 = MockBridge::start(424242, "headless", "tok_ephemeral_dead_reuse_1");
+        write_instance_file(&inst, b1.port, b1.token, 424242);
+        let mut cfg = Config::from_lookup(|_| None);
+        cfg.port = 0;
+        cfg.instance_file = inst.clone();
+        cfg.token_override = None;
+        cfg.auto_launch = AutoLaunchMode::None;
+        let mut mgr = SessionManager::new(cfg);
+        assert!(mgr.try_reuse_existing_instance().unwrap());
+        assert_eq!(mgr.active_port, b1.port);
+        assert_eq!(mgr.active_token.as_deref(), Some(b1.token));
+        b1.stop_and_join();
+
+        // Case A: dead P1 with a replacement bridge alive on P2 in instance.json.
+        let mut b2 = MockBridge::start(434343, "headless", "tok_ephemeral_dead_reuse_2");
+        write_instance_file(&inst, b2.port, b2.token, 434343);
+        assert!(
+            mgr.try_reuse_existing_instance().unwrap(),
+            "dead ephemeral port must reset and adopt the replacement bridge on P2"
+        );
+        assert_eq!(mgr.active_port, b2.port);
+        assert_eq!(mgr.active_token.as_deref(), Some(b2.token));
+        b2.stop_and_join();
+
+        // Case B: dead ephemeral port with no replacement alive resets to port 0.
+        let mut b3 = MockBridge::start(444444, "headless", "tok_ephemeral_dead_reuse_3");
+        write_instance_file(&inst, b3.port, b3.token, 444444);
+        assert!(mgr.try_reuse_existing_instance().unwrap());
+        assert_eq!(mgr.active_port, b3.port);
+        b3.stop_and_join();
+        assert!(
+            !mgr.try_reuse_existing_instance().unwrap(),
+            "dead ephemeral port with no live replacement must report no reuse"
+        );
+        assert!(
+            mgr.active_token.is_none(),
+            "dead ephemeral port must clear the stale active_token"
+        );
+        assert_eq!(
+            mgr.active_port, 0,
+            "dead ephemeral port must reset active_port to 0"
+        );
+        let cmd = mgr.build_bridge_command(Path::new("blender"), true, false, None);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let idx = args.iter().position(|a| a == "--port").expect("--port arg");
+        assert_eq!(
+            args[idx + 1],
+            "0",
+            "relaunch after a dead ephemeral port must pass --port 0, got args {:?}",
+            args
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_connect_omitted_port_recovers_from_dead_ephemeral_port() {
+        let root = std::env::temp_dir().join(format!(
+            "mcp_port0_connect_dead_ephemeral_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = root.join("instance.json");
+
+        let mut b1 = MockBridge::start(424242, "gui", "tok_connect_dead_ephemeral_1");
+        write_instance_file(&inst, b1.port, b1.token, 424242);
+        let mut cfg = Config::from_lookup(|_| None);
+        cfg.host = "127.0.0.1".to_string();
+        cfg.port = 0;
+        cfg.instance_file = inst.clone();
+        cfg.token_override = None;
+        cfg.auto_launch = AutoLaunchMode::None;
+        let mut mgr = SessionManager::new(cfg);
+        assert!(mgr.try_reuse_existing_instance().unwrap());
+        assert_eq!(mgr.active_port, b1.port);
+        b1.stop_and_join();
+
+        let mut b2 = MockBridge::start(434343, "gui", "tok_connect_dead_ephemeral_2");
+        write_instance_file(&inst, b2.port, b2.token, 434343);
+        let res = mgr
+            .handle_session_tool(&json!({"action": "connect"}))
+            .expect("connect with omitted port must recover from a dead ephemeral port");
+        assert_eq!(res["connected"], true);
+        assert_eq!(res["port"], b2.port);
+        assert_eq!(mgr.active_port, b2.port);
+        assert_eq!(mgr.active_token.as_deref(), Some(b2.token));
+        b2.stop_and_join();
         let _ = std::fs::remove_dir_all(&root);
     }
 

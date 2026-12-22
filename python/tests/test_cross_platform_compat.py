@@ -549,6 +549,7 @@ class TestSecurityCrossPlatform(unittest.TestCase):
                     ["cmd", "/C", "mklink", "/J", str(link), str(prev)],
                     capture_output=True,
                     text=True,
+                    errors="replace",
                 )
                 if proc.returncode != 0:
                     self.skipTest(f"mklink /J unavailable: {proc.stderr.strip()}")
@@ -556,7 +557,7 @@ class TestSecurityCrossPlatform(unittest.TestCase):
                 prev = link
             target_dir.rmdir()
             self.addCleanup(
-                lambda: [os.rmdir(link) for link in reversed(links) if os.path.isdir(link)]
+                lambda: [os.rmdir(link) for link in reversed(links) if os.path.lexists(link)]
             )
         else:
             target = root / "target_missing.png"
@@ -605,6 +606,7 @@ class TestSecurityCrossPlatform(unittest.TestCase):
                 ["cmd", "/C", "mklink", "/J", str(dir_link), str(outside_sub)],
                 capture_output=True,
                 text=True,
+                errors="replace",
             )
             if proc.returncode != 0:
                 self.skipTest(f"mklink /J unavailable: {proc.stderr.strip()}")

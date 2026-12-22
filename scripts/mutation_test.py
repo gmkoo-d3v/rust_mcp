@@ -1584,13 +1584,129 @@ MUTANTS = [
         "description": "uppercase relative font extensions accepted",
     },
     {
-        "id": "rust_session_ephemeral_port",
+        "id": "rust_session_try_reuse_ephemeral_port",
         "file": "src/session.rs",
-        "find": "if self.active_port == 0 {",
-        "replace": "if false && self.active_port == 0 {",
-        "count": 2,
+        "find": """    pub fn try_reuse_existing_instance(&mut self) -> Result<bool, McpError> {
+        if self.active_port == 0 {""",
+        "replace": """    pub fn try_reuse_existing_instance(&mut self) -> Result<bool, McpError> {
+        if false && self.active_port == 0 {""",
+        "runner": {"kind": "rust", "test": "test_try_reuse_existing_instance_adopts_ephemeral_port"},
+        "description": "try_reuse_existing_instance adopts ephemeral port from instance.json",
+    },
+    {
+        "id": "rust_session_poll_ready_ephemeral_port",
+        "file": "src/session.rs",
+        "find": """            let mut probe_port = self.active_port;
+            let candidate_token = if self.active_port == 0 {""",
+        "replace": """            let mut probe_port = self.active_port;
+            let candidate_token = if false && self.active_port == 0 {""",
         "runner": {"kind": "rust", "test": "test_poll_ready_adopts_ephemeral_port_from_instance_json"},
-        "description": "BLENDER_PORT=0 adopts ephemeral port from instance.json",
+        "description": "poll_ready adopts ephemeral port from instance.json",
+    },
+    {
+        "id": "rust_session_reset_ephemeral_port",
+        "file": "src/session.rs",
+        "find": """    fn reset_ephemeral_port_if_configured(&mut self) {
+        if self.cfg.port == 0 && self.active_host.eq_ignore_ascii_case(&self.cfg.host) {
+            self.active_port = 0;
+        }
+    }""",
+        "replace": """    fn reset_ephemeral_port_if_configured(&mut self) {
+        if false && self.cfg.port == 0 && self.active_host.eq_ignore_ascii_case(&self.cfg.host) {
+            self.active_port = 0;
+        }
+    }""",
+        "runner": {"kind": "rust", "test": "test_ephemeral_port_resets_on_shutdown_and_reconnect_adopts_new_port"},
+        "description": "ephemeral active_port resets to 0 on disconnect",
+    },
+    {
+        "id": "rust_session_ephemeral_cross_host_guard",
+        "file": "src/session.rs",
+        "find": "        if self.active_port == 0 && !self.active_host.eq_ignore_ascii_case(&self.cfg.host) {",
+        "replace": "        if false && self.active_port == 0 && !self.active_host.eq_ignore_ascii_case(&self.cfg.host) {",
+        "runner": {"kind": "rust", "test": "test_ephemeral_port_reuse_and_poll_ready_reject_cross_host_without_local_token"},
+        "description": "ephemeral discovery refuses non-configured host",
+    },
+    {
+        "id": "rust_session_ephemeral_zero_port_guard",
+        "file": "src/session.rs",
+        "find": """            if info.port == 0 {
+                return Err(McpError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "instance.json advertises invalid port 0: {}",
+                        self.cfg.instance_file.display()
+                    ),
+                ));
+            }
+            let token = self""",
+        "replace": """            if false && info.port == 0 {
+                return Err(McpError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "instance.json advertises invalid port 0: {}",
+                        self.cfg.instance_file.display()
+                    ),
+                ));
+            }
+            let token = self""",
+        "runner": {"kind": "rust", "test": "test_ephemeral_port_rejects_zero_port_instance"},
+        "description": "instance.json port 0 rejected during ephemeral reuse",
+    },
+    {
+        "id": "rust_session_connect_ephemeral_port_discovery",
+        "file": "src/session.rs",
+        "find": """                            let info = InstanceInfo::read_from_path(&self.cfg.instance_file)?;
+                            if info.port == 0 {
+                                return Err(McpError::new(
+                                    ErrorCode::NotFound,
+                                    format!(
+                                        "instance.json advertises invalid port 0: {}",
+                                        self.cfg.instance_file.display()
+                                    ),
+                                ));
+                            }
+                            info.port""",
+        "replace": """                            let info = InstanceInfo::read_from_path(&self.cfg.instance_file)?;
+                            if info.port == 0 {
+                                return Err(McpError::new(
+                                    ErrorCode::NotFound,
+                                    format!(
+                                        "instance.json advertises invalid port 0: {}",
+                                        self.cfg.instance_file.display()
+                                    ),
+                                ));
+                            }
+                            self.active_port""",
+        "runner": {"kind": "rust", "test": "test_connect_omitted_port_discovers_ephemeral_port_from_instance_json"},
+        "description": "connect with omitted port discovers ephemeral port from instance.json",
+    },
+    {
+        "id": "rust_config_symlink_parent_canonicalization",
+        "file": "src/config.rs",
+        "find": """    let base = if parent.as_os_str().is_empty() {
+        PathBuf::new()
+    } else {
+        canonicalize_preserving_nonexistent_depth(parent, depth + 1)?
+    };""",
+        "replace": """    let base = if parent.as_os_str().is_empty() {
+        PathBuf::new()
+    } else {
+        parent.to_path_buf()
+    };""",
+        "runner": {"kind": "rust", "test": "test_relative_symlink_target_resolves_symlinked_parent_before_lexical_dotdot"},
+        "description": "relative symlink target resolves symlinked parent before lexical dotdot",
+    },
+    {
+        "id": "py_security_symlink_parent_canonicalization",
+        "file": "python/bridge/security.py",
+        "find": """                else:
+                    resolved_parent = _resolve_safe_path(parent, depth + 1)
+                    redirected = resolved_parent / target""",
+        "replace": """                else:
+                    redirected = parent / target""",
+        "runner": {"kind": "python", "probe": "symlink_parent_guard"},
+        "description": "Python relative symlink target resolves symlinked parent before lexical dotdot",
     },
     {
         "id": "py_security_c1_controls",
@@ -4156,6 +4272,66 @@ def probe_font_validation():
     expect_bridge_error("INVALID_PARAMS", vse._vse_font, "   ")
 
 
+def probe_symlink_parent_guard():
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    from unittest import mock
+    from bridge import security
+
+    root = Path(
+        tempfile.mkdtemp(prefix="mutation_symlink_parent_", dir=os.environ["BLENDER_MCP_ROOTS"])
+    )
+    old_roots = os.environ.get("BLENDER_MCP_ROOTS")
+    try:
+        allowed = root / "allowed"
+        outside_sub = root / "outside" / "sub"
+        allowed.mkdir()
+        outside_sub.mkdir(parents=True)
+        dir_link = allowed / "dir"
+        os.environ["BLENDER_MCP_ROOTS"] = str(allowed)
+        if sys.platform == "win32":
+            proc = subprocess.run(
+                ["cmd", "/C", "mklink", "/J", str(dir_link), str(outside_sub)],
+                capture_output=True,
+                text=True,
+                errors="replace",
+            )
+            assert proc.returncode == 0, proc.stderr
+            bounce = outside_sub / "bounce"
+            real_is_reparse = security._is_reparse_or_symlink
+            real_readlink = os.readlink
+
+            def fake_is_reparse(p):
+                return p.name == bounce.name or real_is_reparse(p)
+
+            def fake_readlink(p):
+                if Path(p).name == bounce.name:
+                    return "../evil_missing.png"
+                return real_readlink(p)
+
+            try:
+                with mock.patch.object(
+                    security, "_is_reparse_or_symlink", side_effect=fake_is_reparse
+                ), mock.patch.object(security.os, "readlink", side_effect=fake_readlink):
+                    expect_bridge_error(
+                        "UNAUTHORIZED", security.validate_safe_path, str(dir_link / "bounce")
+                    )
+            finally:
+                os.rmdir(dir_link)
+        else:
+            os.symlink(outside_sub, dir_link)
+            os.symlink("../evil_missing.png", outside_sub / "bounce")
+            expect_bridge_error(
+                "UNAUTHORIZED", security.validate_safe_path, str(dir_link / "bounce")
+            )
+    finally:
+        if old_roots is not None:
+            os.environ["BLENDER_MCP_ROOTS"] = old_roots
+        shutil.rmtree(root, ignore_errors=True)
+
+
 PROBES = {
     "bool": probe_bool,
     "use_scripts": probe_use_scripts,
@@ -4273,6 +4449,7 @@ PROBES = {
     "posix_watchdog": probe_posix_watchdog,
     "strict_explicit_encoder": probe_strict_explicit_encoder,
     "font_validation": probe_font_validation,
+    "symlink_parent_guard": probe_symlink_parent_guard,
 }
 
 argv = sys.argv

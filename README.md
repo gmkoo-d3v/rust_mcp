@@ -158,7 +158,7 @@ python scripts/verify_gui_addon.py --headless-smoke
 # All Blender Python regression suites in parallel
 python python/tests/run_all.py --jobs 4
 
-# Mutation testing suite (150 mutants)
+# Mutation testing suite (164 mutants)
 python scripts/mutation_test.py
 
 # Unified release gate

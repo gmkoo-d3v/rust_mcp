@@ -1551,6 +1551,63 @@ MUTANTS = [
         "runner": {"kind": "python", "probe": "strict_explicit_encoder"},
         "description": "explicit VSE encoder never falls back after preflight failure",
     },
+    {
+        "id": "rust_config_relative_nonexistent_root",
+        "file": "src/config.rs",
+        "find": "let absolute = if path.is_relative() {",
+        "replace": "let absolute = if false && path.is_relative() {",
+        "runner": {"kind": "rust", "test": "test_relative_nonexistent_root_resolves_absolute_without_duplication"},
+        "description": "relative nonexistent paths resolve against cwd without duplication",
+    },
+    {
+        "id": "rust_platform_device_font_prefix",
+        "file": "src/platform.rs",
+        "find": '["?", rest @ ..] | [".", rest @ ..] => rest,',
+        "replace": '["?", rest @ ..] => rest,',
+        "runner": {"kind": "rust", "test": "test_system_font_dirs_accept_win32_device_prefixes"},
+        "description": "device-prefixed system font directories recognized",
+    },
+    {
+        "id": "rust_schemas_font_non_string",
+        "file": "src/schemas.rs",
+        "find": 'if let Some(font_value) = item.get("font") {',
+        "replace": 'if let Some(font_value) = item.get("font").filter(|v| v.is_string()) {',
+        "runner": {"kind": "rust", "test": "test_vse_subtitle_font_rejects_non_string_and_accepts_uppercase_relative_extensions"},
+        "description": "non-string VSE subtitle font rejected",
+    },
+    {
+        "id": "rust_schemas_font_uppercase_ext",
+        "file": "src/schemas.rs",
+        "find": "let lower_font = font.to_ascii_lowercase();",
+        "replace": "let lower_font = font.to_string();",
+        "runner": {"kind": "rust", "test": "test_vse_subtitle_font_rejects_non_string_and_accepts_uppercase_relative_extensions"},
+        "description": "uppercase relative font extensions accepted",
+    },
+    {
+        "id": "rust_session_ephemeral_port",
+        "file": "src/session.rs",
+        "find": "if self.active_port == 0 {",
+        "replace": "if false && self.active_port == 0 {",
+        "count": 2,
+        "runner": {"kind": "rust", "test": "test_poll_ready_adopts_ephemeral_port_from_instance_json"},
+        "description": "BLENDER_PORT=0 adopts ephemeral port from instance.json",
+    },
+    {
+        "id": "py_security_c1_controls",
+        "file": "python/bridge/security.py",
+        "find": "0x7F <= ord(ch) <= 0x9F",
+        "replace": "ord(ch) == 0x7F",
+        "runner": {"kind": "python", "probe": "platform_policies"},
+        "description": "C1 control characters rejected in Python sandbox",
+    },
+    {
+        "id": "py_vse_font_non_string",
+        "file": "python/bridge/vse.py",
+        "find": "if not isinstance(raw, str):",
+        "replace": "if False:",
+        "runner": {"kind": "python", "probe": "font_validation"},
+        "description": "non-string VSE font rejected in Python bridge",
+    },
 ]
 
 PROBE_SCRIPT = r'''
@@ -3995,6 +4052,11 @@ def probe_wave7_b4_background_image_rollback():
 def probe_platform_policies():
     from bridge import platform_compat as pc
 
+    expect_bridge_error(
+        "INVALID_PARAMS",
+        bmb.validate_safe_path,
+        os.path.join(os.environ["BLENDER_MCP_ROOTS"], "a\u0080b.png"),
+    )
     assert pc.is_blender_config_dir(("library", "application support", "blender", "config"))
     assert pc.is_blender_config_dir(
         ("users", "alice", "library", "application support", "blender", "5.2", "config")
@@ -4082,6 +4144,16 @@ def probe_strict_explicit_encoder():
         res = vse._vse_encode(frames, None, mp4, 12.0, 1, {"encoder": "auto", "preset": "p5", "cq": 19})
         assert res["encoder"] == "libx264" and res["hardware_accelerated"] is False, res
         assert len(calls) == 1, calls
+
+
+def probe_font_validation():
+    from bridge import vse
+
+    expect_bridge_error("INVALID_PARAMS", vse._vse_font, None)
+    expect_bridge_error("INVALID_PARAMS", vse._vse_font, False)
+    expect_bridge_error("INVALID_PARAMS", vse._vse_font, 0)
+    expect_bridge_error("INVALID_PARAMS", vse._vse_font, "")
+    expect_bridge_error("INVALID_PARAMS", vse._vse_font, "   ")
 
 
 PROBES = {
@@ -4200,6 +4272,7 @@ PROBES = {
     "platform_policies": probe_platform_policies,
     "posix_watchdog": probe_posix_watchdog,
     "strict_explicit_encoder": probe_strict_explicit_encoder,
+    "font_validation": probe_font_validation,
 }
 
 argv = sys.argv

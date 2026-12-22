@@ -973,6 +973,23 @@ class TestVseEncoderAndFontPolicy(unittest.TestCase):
              mock.patch.object(platform_compat, "fc_match_font", return_value=None):
             self.assertIsNone(platform_compat.resolve_vse_font_path("default"))
 
+    def test_font_rejects_non_string_and_empty_values(self):
+        for bad in (None, False, 0, "", "   ", [], {}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(bmb.BridgeError) as ctx:
+                    vse._vse_font(bad)
+                self.assertEqual(ctx.exception.code, "INVALID_PARAMS")
+
+    def test_font_accepts_uppercase_relative_extension_path(self):
+        source = platform_compat.resolve_vse_font_path("default")
+        if source is None:
+            self.skipTest("no system font available")
+        target = self.tmp / "FONT.TTF"
+        shutil.copy2(source, target)
+        font = vse._vse_font("FONT.TTF")
+        self.assertIsNotNone(font)
+        self.assertEqual(Path(bpy.path.abspath(font.filepath)).name, "FONT.TTF")
+
     def test_subtitle_without_system_font_uses_builtin_font(self):
         bpy.ops.wm.read_factory_settings(use_empty=True)
         bmb.handle_vse_edit(

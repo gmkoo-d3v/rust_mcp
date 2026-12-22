@@ -997,7 +997,12 @@ def _vse_restore_active(saved) -> None:
         pass
 
 def _vse_font(raw: str):
-    token = platform_compat.ascii_lower(str(raw or "").strip() or "default")
+    if not isinstance(raw, str):
+        raise BridgeError("INVALID_PARAMS", "'font' must be a string")
+    stripped = raw.strip()
+    if not stripped:
+        raise BridgeError("INVALID_PARAMS", "'font' must be a non-empty string")
+    token = platform_compat.ascii_lower(stripped)
     if token in VSE_FONT_TOKENS:
         path = platform_compat.resolve_vse_font_path(token)
         if path is None:

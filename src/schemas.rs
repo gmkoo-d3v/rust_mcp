@@ -1790,13 +1790,17 @@ fn vse_validate_subtitle_item(item: &mut Value, cfg: &Config, idx: usize) -> Res
             }
         }
     }
-    if let Some(font) = item.get("font").and_then(|v| v.as_str()) {
+    if let Some(font_value) = item.get("font") {
+        let font = font_value
+            .as_str()
+            .ok_or_else(|| invalid(format!("{}.font must be a string", field)))?;
+        let lower_font = font.to_ascii_lowercase();
         let looks_like_path = font.contains('\\')
             || font.contains('/')
             || font.contains(':')
-            || font.ends_with(".ttf")
-            || font.ends_with(".ttc")
-            || font.ends_with(".otf");
+            || lower_font.ends_with(".ttf")
+            || lower_font.ends_with(".ttc")
+            || lower_font.ends_with(".otf");
         if looks_like_path {
             let resolved = validate_path(Path::new(font), &cfg.allowed_roots, PathAccess::Read)?;
             vse_require_ext(&resolved, VSE_FONT_EXTS, &format!("{}.font", field))?;
@@ -4434,6 +4438,40 @@ mod tests {
                 vse_call(bad.clone(), &cfg).is_err(),
                 "expected error for {:?}",
                 bad
+            );
+        }
+    }
+
+    #[test]
+    fn test_vse_subtitle_font_rejects_non_string_and_accepts_uppercase_relative_extensions() {
+        let cfg = test_config();
+        for font in [json!(null), json!(false), json!(0), json!([]), json!({})] {
+            let err = vse_call(
+                json!({"action": "subtitle", "items": [{"text": "x", "font": font}]}),
+                &cfg,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidParams, "font {:?}", font);
+        }
+        for bad in ["", "   ", "comic_sans"] {
+            let err = vse_call(
+                json!({"action": "subtitle", "items": [{"text": "x", "font": bad}]}),
+                &cfg,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::InvalidParams, "font {:?}", bad);
+        }
+        for name in ["FONT.TTF", "FONT.TTC", "FONT.OTF", "font.TtF"] {
+            let ok = vse_call(
+                json!({"action": "subtitle", "items": [{"text": "x", "font": name}]}),
+                &cfg,
+            )
+            .unwrap_or_else(|e| panic!("uppercase relative font {name} rejected: {e:?}"));
+            let resolved = ok.params["items"][0]["font"].as_str().unwrap();
+            assert!(Path::new(resolved).is_absolute(), "{name} -> {resolved}");
+            assert!(
+                resolved.to_ascii_lowercase().ends_with(&name[name.rfind('.').unwrap()..].to_ascii_lowercase()),
+                "{name} -> {resolved}"
             );
         }
     }

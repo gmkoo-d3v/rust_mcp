@@ -645,12 +645,6 @@ impl SessionManager {
                         if self.active_port != 0 && !ephemeral_local_omitted {
                             self.active_port
                         } else {
-                            if ephemeral_local_omitted
-                                && self.active_host.eq_ignore_ascii_case(&cand_host)
-                            {
-                                self.active_token = None;
-                                self.reset_ephemeral_port_if_configured();
-                            }
                             if !cand_host.eq_ignore_ascii_case(&self.cfg.host) {
                                 return Err(McpError::new(
                                     ErrorCode::Unauthorized,
@@ -1451,8 +1445,17 @@ mod tests {
                                     Err(_) => break,
                                 };
                                 let cmd = req["command"].as_str().unwrap_or("");
-                                if cmd == "hello" {
-                                    assert_eq!(req["params"]["token"].as_str(), Some(token));
+                                if cmd == "hello"
+                                    && req["params"]["token"].as_str() != Some(token)
+                                {
+                                    let resp = json!({
+                                        "id": req["id"],
+                                        "ok": false,
+                                        "error": {"code": "UNAUTHORIZED", "message": "Invalid token"}
+                                    });
+                                    let _ = writeln!(stream, "{}", resp);
+                                    let _ = stream.flush();
+                                    break;
                                 }
                                 let resp = match cmd {
                                     "hello" => json!({
@@ -1842,6 +1845,74 @@ mod tests {
         assert_eq!(mgr.active_port, b2.port);
         assert_eq!(mgr.active_token.as_deref(), Some(b2.token));
         b2.stop_and_join();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_connect_omitted_port_failure_preserves_live_ephemeral_session() {
+        let root = std::env::temp_dir().join(format!(
+            "mcp_port0_connect_transactional_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let inst = root.join("instance.json");
+
+        let mut b1 = MockBridge::start(424242, "headless", "tok_live_ephemeral_1");
+        write_instance_file(&inst, b1.port, b1.token, 424242);
+        let mut cfg = Config::from_lookup(|_| None);
+        cfg.host = "127.0.0.1".to_string();
+        cfg.port = 0;
+        cfg.instance_file = inst.clone();
+        cfg.token_override = None;
+        cfg.auto_launch = AutoLaunchMode::None;
+        let mut mgr = SessionManager::new(cfg);
+        assert!(mgr.try_reuse_existing_instance().unwrap());
+        assert_eq!(mgr.active_port, b1.port);
+        assert_eq!(mgr.active_token.as_deref(), Some(b1.token));
+
+        let err = mgr
+            .handle_session_tool(&json!({"action": "connect", "token": "wrong_token"}))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unauthorized);
+        assert_eq!(mgr.active_port, b1.port);
+        assert_eq!(mgr.active_token.as_deref(), Some(b1.token));
+
+        let err = mgr
+            .handle_session_tool(&json!({"action": "connect", "token": 123}))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidParams);
+        assert_eq!(mgr.active_port, b1.port);
+        assert_eq!(mgr.active_token.as_deref(), Some(b1.token));
+
+        let mut b2 = MockBridge::start(434343, "gui", "tok_dead_ephemeral_2");
+        let dead_p2 = b2.port;
+        b2.stop_and_join();
+        write_instance_file(&inst, dead_p2, "tok_dead_ephemeral_2", 434343);
+        let err = mgr
+            .handle_session_tool(&json!({"action": "connect"}))
+            .unwrap_err();
+        assert!(matches!(err.code, ErrorCode::IoError | ErrorCode::Timeout));
+        assert_eq!(mgr.active_port, b1.port);
+        assert_eq!(mgr.active_token.as_deref(), Some(b1.token));
+
+        std::fs::remove_file(&inst).unwrap();
+        let err = mgr
+            .handle_session_tool(&json!({"action": "connect"}))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
+        assert_eq!(mgr.active_port, b1.port);
+        assert_eq!(mgr.active_token.as_deref(), Some(b1.token));
+
+        let st = mgr.status_payload().unwrap();
+        assert_eq!(st["connected"], true);
+        assert_eq!(st["port"], b1.port);
+
+        b1.stop_and_join();
         let _ = std::fs::remove_dir_all(&root);
     }
 

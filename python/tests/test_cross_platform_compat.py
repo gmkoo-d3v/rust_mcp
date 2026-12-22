@@ -473,6 +473,99 @@ class TestSecurityCrossPlatform(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "INVALID_PARAMS")
 
 
+    def test_c1_control_characters_are_rejected_like_rust(self):
+        for ch in ("\x7f", "\x80", "\x85", "\x9f"):
+            with self.subTest(ch=hex(ord(ch))):
+                with self.assertRaises(bmb.BridgeError) as ctx:
+                    bmb.validate_safe_path(str(self.tmp / f"a{ch}b.png"))
+                self.assertEqual(ctx.exception.code, "INVALID_PARAMS")
+
+    def test_windows_verbatim_prefix_inside_root_is_allowed(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows verbatim prefix semantics")
+        target = self.tmp / "ok.png"
+        for prefix in ("\\\\?\\", "//?/"):
+            with self.subTest(prefix=prefix):
+                raw = prefix + str(target)
+                resolved = security.validate_safe_path(raw)
+                self.assertEqual(resolved, target)
+
+    def test_windows_drive_relative_paths_resolve_against_cwd_and_reject_outside_root(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows drive-relative semantics")
+        for raw in ("C:drive_relative_probe.png", "C:drive_relative_probe.blend"):
+            with self.subTest(raw=raw):
+                with self.assertRaises(bmb.BridgeError) as ctx:
+                    security.validate_safe_path(raw)
+                self.assertEqual(ctx.exception.code, "UNAUTHORIZED")
+
+    def _make_dangling_chain(self, root: Path, count: int) -> Path:
+        links = []
+        if sys.platform == "win32":
+            target_dir = root / "target_dir"
+            target_dir.mkdir()
+            prev = target_dir
+            for i in range(count):
+                link = root / f"l{i}"
+                proc = subprocess.run(
+                    ["cmd", "/C", "mklink", "/J", str(link), str(prev)],
+                    capture_output=True,
+                    text=True,
+                )
+                if proc.returncode != 0:
+                    self.skipTest(f"mklink /J unavailable: {proc.stderr.strip()}")
+                links.append(link)
+                prev = link
+            target_dir.rmdir()
+            self.addCleanup(
+                lambda: [os.rmdir(link) for link in reversed(links) if os.path.isdir(link)]
+            )
+        else:
+            target = root / "target_missing.png"
+            prev = target
+            for i in range(count):
+                link = root / f"l{i}"
+                os.symlink(prev.name, link)
+                links.append(link)
+                prev = link
+        return links[-1]
+
+    def test_symlink_chain_depth_limit_matches_rust_max_link_depth(self):
+        root16 = self.tmp / "chain16"
+        root16.mkdir()
+        link16 = self._make_dangling_chain(root16, 16)
+        resolved = security.validate_safe_path(str(link16 / "pwn.png"))
+        self.assertTrue(str(resolved).startswith(str(self.tmp)), resolved)
+
+        root17 = self.tmp / "chain17"
+        root17.mkdir()
+        link17 = self._make_dangling_chain(root17, 17)
+        with self.assertRaises(bmb.BridgeError) as ctx:
+            security.validate_safe_path(str(link17 / "pwn.png"))
+        self.assertEqual(ctx.exception.code, "INVALID_PARAMS")
+
+    def test_circular_symlink_is_rejected_like_rust(self):
+        if sys.platform == "win32":
+            self.skipTest("POSIX symlink loop semantics")
+        a = self.tmp / "loop_a.png"
+        b = self.tmp / "loop_b.png"
+        os.symlink("loop_b.png", a)
+        os.symlink("loop_a.png", b)
+        with self.assertRaises(bmb.BridgeError) as ctx:
+            security.validate_safe_path(str(a))
+        self.assertEqual(ctx.exception.code, "INVALID_PARAMS")
+
+    def test_resolved_blend_name_with_trailing_dot_rejected_on_posix(self):
+        if sys.platform == "win32":
+            self.skipTest("Windows resolved trailing dot is rejected by validate_safe_path")
+        target = self.tmp / "target.blend."
+        link = self.tmp / "link.blend"
+        os.symlink("target.blend.", link)
+        with self.assertRaises(bmb.BridgeError) as ctx:
+            security.validate_safe_blend_path(str(link))
+        self.assertEqual(ctx.exception.code, "INVALID_PARAMS")
+
+
 class TestPosixParentWatchdog(unittest.TestCase):
     def test_hardened_tcp_server_reuse_address_matches_platform(self):
         self.assertEqual(

@@ -77,10 +77,95 @@ def _root_prefix_parts(path: Path) -> tuple[str, ...]:
         return _lower_parts(path)
     return tuple(str(p) for p in path.parts)
 
+
+_MAX_LINK_DEPTH = 16
+
+
+def _strip_verbatim_prefix(path: str) -> str:
+    if sys.platform != "win32":
+        return path
+    if path.startswith("\\\\?\\UNC\\") or path.startswith("//?/UNC/"):
+        return "\\\\" + path[8:]
+    for prefix in ("\\\\?\\", "//?/"):
+        if path.startswith(prefix):
+            return path[len(prefix):]
+    return path
+
+
+def _is_reparse_or_symlink(path: Path) -> bool:
+    try:
+        if os.path.islink(str(path)):
+            return True
+        if sys.platform == "win32":
+            isjunction = getattr(os.path, "isjunction", None)
+            if isjunction is not None and isjunction(str(path)):
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _normalize_lexical(path: Path) -> Path:
+    text = str(path)
+    if not text:
+        return path
+    return Path(os.path.normpath(text))
+
+
+def _resolve_safe_path(path: Path, depth: int = 0) -> Path:
+    if depth > _MAX_LINK_DEPTH:
+        raise BridgeError(
+            "INVALID_PARAMS", f"Symlink/junction depth exceeded limit for {path}"
+        )
+    if os.path.exists(str(path)):
+        return Path(_strip_verbatim_prefix(os.path.realpath(str(path))))
+    cur = path
+    tail: list[str] = []
+    while not os.path.exists(str(cur)):
+        if _is_reparse_or_symlink(cur):
+            try:
+                raw_target = os.readlink(str(cur))
+            except OSError as exc:
+                raise BridgeError(
+                    "UNAUTHORIZED",
+                    f"Refusing unreadable reparse point/symlink '{cur}': {exc}",
+                )
+            target = Path(_strip_verbatim_prefix(raw_target))
+            if target.is_absolute():
+                redirected = target
+            else:
+                parent = cur.parent
+                redirected = (
+                    target if str(parent) in ("", ".") else parent / target
+                )
+            for seg in reversed(tail):
+                redirected = redirected / seg
+            redirected = _normalize_lexical(redirected)
+            return _resolve_safe_path(redirected, depth + 1)
+        name = cur.name
+        if not name or name in (".", ".."):
+            break
+        tail.append(name)
+        parent = cur.parent
+        if str(parent) and str(parent) != str(cur):
+            cur = parent
+        else:
+            break
+    if os.path.exists(str(cur)):
+        base = Path(_strip_verbatim_prefix(os.path.realpath(str(cur))))
+    elif cur.name and cur.name not in (".", ".."):
+        base = Path("")
+    else:
+        base = cur
+    for seg in reversed(tail):
+        base = base / seg
+    return _normalize_lexical(base)
+
+
 def validate_safe_path(raw_path: str, allow_addon: bool = False) -> Path:
     if not raw_path or not isinstance(raw_path, str):
         raise BridgeError("INVALID_PARAMS", "Path must be a non-empty string")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_path):
+    if any(ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F for ch in raw_path):
         raise BridgeError("INVALID_PARAMS", "Path must not contain control characters")
     colon_scan = raw_path
     for pfx in ("\\\\?\\", "\\\\.\\", "//?/", "//./"):
@@ -105,10 +190,10 @@ def validate_safe_path(raw_path: str, allow_addon: bool = False) -> Path:
         if _is_windows_reserved_device_name(part):
             raise BridgeError("INVALID_PARAMS", f"Path must not contain Windows reserved device name '{part}': {raw_path}")
     roots = configured_roots()
-    if not p.is_absolute():
+    if not p.is_absolute() and not p.drive:
         base = roots[0] if roots else Path.cwd()
         p = base / p
-    resolved = Path(os.path.abspath(os.path.realpath(str(p))))
+    resolved = Path(os.path.abspath(str(_resolve_safe_path(p))))
     resolved_check_parts = resolved.parts[1:] if (resolved.anchor and resolved.parts and resolved.parts[0] == resolved.anchor) else resolved.parts
     for part in resolved_check_parts:
         if _is_windows_reserved_device_name(part):
@@ -149,7 +234,7 @@ def sanitize_name(raw: str) -> str:
 def validate_safe_blend_path(raw_path: str, for_write: bool = False) -> Path:
     resolved = validate_safe_path(raw_path)
     trimmed_name = _trim_trailing_dot_space(resolved.name)
-    if platform_compat.ascii_lower(Path(trimmed_name).suffix) != ".blend":
+    if platform_compat.ascii_lower(Path(resolved.name).suffix) != ".blend":
         raise BridgeError("INVALID_PARAMS", f"Only '.blend' files are allowed: {raw_path}")
     if platform_compat.ascii_lower(trimmed_name) in ("startup.blend", "userpref.blend"):
         raise BridgeError("UNAUTHORIZED", f"Blender startup/preferences file is forbidden: {resolved.name}")
